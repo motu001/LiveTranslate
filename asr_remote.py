@@ -14,7 +14,7 @@ class RemoteASREngine:
     Implements the same interface as ASREngine for drop-in replacement.
     """
 
-    def __init__(self, server_url="http://127.0.0.1:8765", timeout=30.0):
+    def __init__(self, server_url="http://127.0.0.1:8765", timeout=30.0, health_verified=False):
         self._url = server_url.rstrip("/") + "/transcribe"
         self._health_url = server_url.rstrip("/") + "/health"
         # trust_env=False bypasses the system / HTTP(S)_PROXY: the URL points
@@ -26,17 +26,20 @@ class RemoteASREngine:
         )
         self.language = None
 
-        # Verify the server is reachable and speaks our protocol.
-        try:
-            r = self._client.get(self._health_url)
-            r.raise_for_status()
-            info = r.json()
-        except Exception as e:
-            raise ConnectionError(
-                f"Cannot reach remote ASR server at {server_url}: {e}. "
-                f"Make sure asr_server.py is running and the URL is correct."
-            ) from e
-        log.info(f"Connected to remote ASR server: {info}")
+        self.last_error = ""
+        self._status = "ready"
+        if not health_verified:
+            try:
+                r = self._client.get(self._health_url)
+                r.raise_for_status()
+                info = r.json()
+                if not isinstance(info, dict) or info.get("status") != "ok" or not isinstance(info.get("model"), str):
+                    raise ValueError("Invalid ASR health response")
+            except Exception:
+                self._client.close()
+                self._status = "disconnected"
+                raise ConnectionError("Remote ASR connection failed. Check the server and URL.") from None
+        log.info("Remote ASR connection ready")
 
     # --- ASRClient-compatible shim ----------------------------------------
     # The pipeline drives the active ASR backend through the ASRClient interface
@@ -45,7 +48,7 @@ class RemoteASREngine:
 
     @property
     def status(self) -> str:
-        return "ready"
+        return self._status
 
     @property
     def pid(self):
@@ -73,6 +76,7 @@ class RemoteASREngine:
         return True
 
     def unload(self):
+        self._status = "closed"
         self._client.close()
         log.info("Remote ASR connection closed")
 
@@ -92,10 +96,16 @@ class RemoteASREngine:
             r = self._client.post(self._url, content=payload)
             r.raise_for_status()
             data = r.json()
-        except Exception as e:
-            log.error(f"Remote ASR request failed: {e}")
+            if not isinstance(data, dict) or not isinstance(data.get("text", ""), str):
+                raise ValueError("Invalid ASR transcription response")
+        except Exception:
+            self._status = "disconnected"
+            self.last_error = "Remote ASR request failed. Test the connection and reconnect."
+            log.warning("Remote ASR request failed; connection unavailable")
             return None
 
+        self._status = "ready"
+        self.last_error = ""
         text = data.get("text")
         if not text:
             return None

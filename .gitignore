@@ -12,6 +12,10 @@ docs/
 transcripts/
 user_settings.json
 
+# Local agent settings and isolated development artifacts
+.claude/
+.superpowers/
+
 # IDE
 .vscode/
 .idea/

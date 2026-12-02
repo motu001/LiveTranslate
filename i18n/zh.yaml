@@ -1,4 +1,95 @@
 # LiveTranslate 中文 UI 字符串
+desktop_title: 'LiveTranslate — 桌面工作台'
+desktop_navigation: '工作台导航'
+desktop_live: '实时翻译'
+desktop_scenes: '场景'
+desktop_models_audio: '模型与音频'
+desktop_models_audio_short: '模型与音频'
+desktop_subtitles_style: '字幕与外观'
+desktop_settings: '设置'
+desktop_appearance: '应用外观'
+desktop_scene: '场景'
+desktop_start: '开始翻译'
+desktop_workspace: '桌面工作台'
+desktop_diagnostics: '详细信息'
+desktop_intro_live: '选择场景后开始聆听，悬浮窗和 OBS 字幕可独立开启。'
+desktop_intro_scenes: '保存常用任务配置，本地凭据不会随场景分享。'
+desktop_intro_models_audio: '配置当前场景的语音识别、翻译模型和音频输入。'
+desktop_intro_subtitles_style: '独立设置悬浮窗和 OBS 字幕的外观。'
+desktop_intro_settings: '管理应用偏好、存储与诊断。'
+desktop_intro_runtime_status: '查看流水线状态并恢复连接，不会自动执行连接测试。'
+scene_more: '更多'
+scene_languages: '语言'
+desktop_pause: '暂停'
+desktop_overlay: '悬浮窗'
+desktop_subtitle: 'OBS 字幕'
+desktop_source: '源语言'
+desktop_target: '目标语言'
+desktop_model: '翻译模型'
+desktop_transcription_only: '仅转录'
+desktop_missing_model: '此场景引用的模型已删除。开始前请映射本地模型，或主动选择仅转录。'
+desktop_no_model: '未选择翻译模型。请配置模型，或主动选择以仅转录模式开始。'
+desktop_empty: '选择场景并点击开始，双语记录将显示在这里。'
+desktop_configure: '配置模型与音频'
+desktop_transcript: '双语记录'
+desktop_both: '原文与译文'
+desktop_original: '原文'
+desktop_translation: '译文'
+desktop_copy: '复制'
+desktop_export: '导出可见记录'
+desktop_clear: '清空'
+desktop_auto_scroll: '自动滚动'
+desktop_visible_scope: '仅保留最近 50 条消息。导出只包含可见记录，完整转录可从设置中打开。'
+desktop_theme: '工作台主题（不影响字幕样式）'
+desktop_theme_system: '跟随系统'
+desktop_theme_light: '浅色'
+desktop_theme_dark: '深色'
+desktop_show_log: '显示日志'
+desktop_quit: '退出'
+desktop_open_transcripts: '打开完整转录目录'
+desktop_message_pending: '等待翻译'
+desktop_message_streaming: '翻译中'
+desktop_message_completed: '已完成'
+desktop_message_failed: '翻译失败'
+desktop_loading: '加载／切换中'
+desktop_running: '运行中'
+desktop_ready: '就绪／暂停'
+desktop_paused: '音频已暂停'
+desktop_waiting_audio: '等待音频输入'
+desktop_audio_active: '有音频输入'
+desktop_tokens: '输入／输出 token'
+desktop_cost: '费用'
+desktop_on: '已开启'
+desktop_off: '已关闭'
+desktop_tray_hint: 'LiveTranslate 仍在运行。请从托盘菜单恢复主窗口。'
+desktop_no_tray: '系统托盘不可用。是否退出 LiveTranslate？'
+scene_description: '场景保存任务配置，不保存 API 凭据。编辑配置前请先激活场景。'
+scene_new: '新增'
+scene_template: '从模板创建'
+scene_duplicate: '复制'
+scene_rename: '重命名'
+scene_edit: '编辑配置'
+scene_delete: '删除'
+scene_activate: '激活'
+scene_map: '映射本地连接'
+scene_import: '导入 JSON'
+scene_export: '导出 JSON'
+scene_active: '活动'
+scene_unavailable: '不可用 — 激活前请主动选择替代项'
+scene_mapping_hint: '激活前请选择本地模型（或仅转录）、音频和 ASR 设备。导入场景不会自动连接或开始采集。'
+scene_name: '场景名称'
+scene_template_video: '视频观看'
+scene_template_meeting: '会议翻译'
+scene_template_obs: 'OBS 字幕'
+scene_last: '必须保留至少一个场景。'
+scene_delete_confirm: '删除此场景？'
+scene_replacement: '选择替代场景。仅在成功激活后删除当前场景。'
+scene_privacy: '请检查导出的名称和可选提示词是否含私人信息。凭据、地址、设备、ID 和会话记录不会导出，但无法自动识别文字中的隐私。'
+scene_include_prompt: '包含系统提示词（需主动选择）'
+scene_consent: '我已检查预览并同意分享'
+scene_too_large: '场景 JSON 超过 1 MiB。'
+scene_error: '场景操作失败'
+scene_edit_switch: '编辑前激活此场景？当前编辑将先保存。'
 
 # 悬浮窗
 translating: "翻译中..."
@@ -326,3 +417,53 @@ subwin_anim_slide_left: "从左滑入"
 subwin_anim_slide_right: "从右滑入"
 subwin_anim_slide_up: "从下滑入"
 subwin_anim_slide_down: "从上滑入"
+desktop_runtime_status: 运行状态
+status_section_audio: 音频
+status_section_asr: 语音识别
+status_section_translation: 翻译（仅显示请求状态）
+status_section_outputs: 输出
+status_configure: 配置
+status_test_connection: 测试连接
+status_check_model: 检查模型
+status_reconnect: 重新连接
+status_asr_issue: 查看状态
+status_recovery_hint: 请配置、测试，然后重新连接。
+status_paused: 已暂停
+status_unavailable: ASR 不可用
+status_disconnected: 已断开连接
+status_loading: 加载中
+status_ready: 已就绪
+status_untested: 尚未测试
+status_off: 已关闭
+status_checking: 检查中…
+status_success: 检查成功
+status_invalid_url: 请输入 HTTP(S) 地址，不含凭据、查询参数或片段。
+status_http_error: 服务器返回 HTTP 错误。
+status_protocol_error: 服务器健康响应与协议不兼容。
+status_response_too_large: 服务器健康响应过大。
+status_timeout: 连接检查超时。
+status_connection_error: 无法连接 ASR 服务器。
+status_model_missing: 模型尚未缓存，请先配置或下载。
+status_worker_not_ready: 模型已缓存，工作进程未就绪；重新连接以加载。
+status_disabled: 音频已禁用
+status_waiting_audio: 等待音频
+status_audio_active: 音频活动中
+status_completed: 上次请求已完成（非健康测试）
+status_request_failed: 上次请求失败
+status_requesting: 请求处理中
+status_both_outputs: 悬浮窗和 OBS 字幕已启用
+status_overlay_output: 悬浮窗已启用
+status_subtitle_output: OBS 字幕已启用
+
+start_requested: "正在启动翻译…"
+start_pausing: "正在暂停翻译…"
+start_blocked_asr: "未启动：ASR 尚未连接，当前不会进行语音识别或翻译。点击“查看状态”可配置、测试或重新连接。"
+start_wait_asr: "翻译尚未启动：ASR 正在加载或连接。请等待就绪后，再点击“开始翻译”。"
+start_succeeded: "翻译已启动，正在等待所选音频来源中的语音。"
+start_paused: "翻译已暂停，点击“开始翻译”可继续。"
+start_failed: "翻译启动失败，请检查音频来源和运行状态。"
+start_quitting: "软件正在退出，无法启动翻译。"
+run_not_started: "未启动"
+run_connecting: "连接中 · 翻译未运行"
+run_active: "运行中"
+run_paused: "已暂停"

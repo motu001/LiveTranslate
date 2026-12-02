@@ -865,6 +865,12 @@ class SubtitleWindow(QWidget):
         self._restart_auto_hide_timer()
         self._last_insert_time = time.monotonic() * 1000
 
+    @pyqtSlot()
+    def cancel_pending_text(self):
+        # 场景失效仅取消尚未展示的文字，保留已完成字幕。
+        self._cancel_pending_segments()
+        self._last_insert_time = 0.0
+
     def _cancel_pending_segments(self):
         """Cancel any pending delayed segment insertions."""
         for timer in self._pending_segment_timers:

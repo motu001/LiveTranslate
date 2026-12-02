@@ -3,8 +3,10 @@ import logging
 import os
 import threading
 from pathlib import Path
+from copy import deepcopy
+from uuid import uuid4
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
@@ -77,8 +79,10 @@ def _save_settings(settings: dict):
         )
         tmp.replace(SETTINGS_FILE)
         log.info(f"Settings saved to {SETTINGS_FILE}")
+        return True
     except Exception as e:
         log.warning(f"Failed to save settings: {e}")
+        return False
 
 
 class ControlPanel(QWidget):
@@ -91,9 +95,13 @@ class ControlPanel(QWidget):
     _bench_result = pyqtSignal(str)
     _cache_result = pyqtSignal(list)
     reset_positions = pyqtSignal()
+    test_requested = pyqtSignal(str)
 
-    def __init__(self, config, saved_settings=None):
+    def __init__(self, config, saved_settings=None, embedded=False, save_callback=None):
         super().__init__()
+        self._embedded = embedded
+        self._loading_settings = False
+        self._save_callback = save_callback
         self._config = config
         self.setWindowTitle(t("window_control_panel"))
         self.setMinimumSize(480, 420)
@@ -164,8 +172,10 @@ class ControlPanel(QWidget):
             config["asr"].get("whisper_pad_seconds", 0.5),
         )
 
+        for model in self._current_settings.get("models", []):
+            model.setdefault("id", uuid4().hex)
         layout = QVBoxLayout(self)
-        tabs = QTabWidget()
+        tabs = self._tabs = QTabWidget()
 
         tabs.addTab(make_scroll_area(self._create_vad_tab()), t("tab_vad_asr"))
         tabs.addTab(
@@ -195,6 +205,8 @@ class ControlPanel(QWidget):
 
     def _fit_height(self):
         """Resize to content height, clamped to the screen (issue #39)."""
+        if self._embedded:
+            return
         h = min(self.sizeHint().height() + 20, available_screen_height(self))
         self.resize(self.width(), max(h, self.minimumHeight()))
 
@@ -207,7 +219,10 @@ class ControlPanel(QWidget):
 
         asr_group = QGroupBox(t("group_asr_engine"))
         asr_layout = QGridLayout(asr_group)
-        asr_layout.setColumnStretch(0, 1)
+        asr_layout.setColumnStretch(0, 0)
+        asr_layout.setColumnStretch(1, 1)
+        asr_layout.setHorizontalSpacing(24)
+        asr_layout.setVerticalSpacing(8)
         asr_layout.setColumnMinimumWidth(1, 180)
 
         self._asr_engine = QComboBox()
@@ -409,7 +424,9 @@ class ControlPanel(QWidget):
 
         # Remote ASR server URL — only visible when engine is Remote Whisper
         self._remote_group = QGroupBox("Remote ASR Server")
-        remote_layout = QHBoxLayout(self._remote_group)
+        remote_content = QVBoxLayout(self._remote_group)
+        remote_layout = QHBoxLayout()
+        remote_content.addLayout(remote_layout)
         remote_layout.addWidget(QLabel("URL"))
         self._remote_url_edit = QLineEdit(
             s.get("remote_asr_url", "http://127.0.0.1:8765")
@@ -417,6 +434,14 @@ class ControlPanel(QWidget):
         self._remote_url_edit.setPlaceholderText("http://127.0.0.1:8765")
         self._remote_url_edit.editingFinished.connect(self._auto_save)
         remote_layout.addWidget(self._remote_url_edit, 1)
+        self._remote_test_button = QPushButton(t("status_test_connection"))
+        self._remote_test_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._remote_test_button.clicked.connect(lambda: self.test_requested.emit(self._remote_url_edit.text()))
+        remote_layout.addWidget(self._remote_test_button)
+        self._remote_test_result = QLabel(t("status_untested"))
+        self._remote_test_result.setTextFormat(Qt.TextFormat.PlainText)
+        self._remote_test_result.setWordWrap(True)
+        remote_content.addWidget(self._remote_test_result)
         layout.addWidget(self._remote_group)
         self._remote_group.setVisible(engine_idx == 3)
 
@@ -892,6 +917,8 @@ class ControlPanel(QWidget):
         self._window_opacity.setValue(s["window_opacity"])
 
     def _on_preset_changed(self, index):
+        if self._loading_settings:
+            return
         from subtitle_overlay import STYLE_PRESETS
 
         key = self._preset_keys[index]
@@ -906,6 +933,8 @@ class ControlPanel(QWidget):
         self._auto_save()
 
     def _on_style_value_changed(self, *_args):
+        if self._loading_settings:
+            return
         """When any style control changes manually, switch preset to Custom."""
         custom_idx = len(self._preset_keys) - 1
         if self._style_preset.currentIndex() != custom_idx:
@@ -947,7 +976,9 @@ class ControlPanel(QWidget):
         return self._subtitle_widget
 
     def _on_subtitle_settings_changed(self, s):
-        self._current_settings["subtitle_mode"] = s
+        if self._loading_settings:
+            return
+        self._current_settings["subtitle_mode"] = deepcopy(s)
         self._auto_save()
         self.subtitle_settings_changed.emit(s)
 
@@ -1141,6 +1172,8 @@ class ControlPanel(QWidget):
         return normalize_funasr_model_key(str(value) if value else None)
 
     def _on_funasr_model_changed(self):
+        if self._loading_settings:
+            return
         self._current_settings["funasr_model"] = self._selected_funasr_model()
         self._on_engine_changed_whisper_vis(self._asr_engine.currentIndex())
         self._auto_save()
@@ -1203,6 +1236,8 @@ class ControlPanel(QWidget):
             self._whisper_dl_btn.setEnabled(True)
 
     def _on_whisper_size_changed(self):
+        if self._loading_settings:
+            return
         self._current_settings["whisper_model_size"] = (
             self._selected_whisper_model()
         )
@@ -1257,16 +1292,17 @@ class ControlPanel(QWidget):
     def _emit_models_list_changed(self):
         models = self._current_settings.get("models", [])
         active_idx = self._current_settings.get("active_model", 0)
-        self.models_list_changed.emit(models, active_idx)
+        self.models_list_changed.emit(deepcopy(models), -1 if active_idx is None else active_idx)
 
     def _add_model(self):
         dlg = ModelEditDialog(self)
         if dlg.exec():
             data = dlg.get_data()
             if data["name"] and data["model"]:
+                data["id"] = uuid4().hex
                 self._current_settings.setdefault("models", []).append(data)
                 self._refresh_model_list()
-                _save_settings(self._current_settings)
+                self._persist_settings()
                 self._emit_models_list_changed()
 
     def _edit_model(self):
@@ -1278,9 +1314,10 @@ class ControlPanel(QWidget):
         if dlg.exec():
             data = dlg.get_data()
             if data["name"] and data["model"]:
+                data["id"] = models[row]["id"]
                 models[row] = data
                 self._refresh_model_list()
-                _save_settings(self._current_settings)
+                self._persist_settings()
                 self._emit_models_list_changed()
                 # Re-apply if editing the active model
                 active = self._current_settings.get("active_model", 0)
@@ -1292,25 +1329,28 @@ class ControlPanel(QWidget):
         models = self._current_settings.get("models", [])
         if row < 0 or row >= len(models):
             return
-        dup = dict(models[row])
+        dup = deepcopy(models[row])
+        dup["id"] = uuid4().hex
         dup["name"] = dup["name"] + " (copy)"
         models.append(dup)
         self._refresh_model_list()
-        _save_settings(self._current_settings)
+        self._persist_settings()
         self._emit_models_list_changed()
 
     def _remove_model(self):
         row = self._model_list.currentRow()
         models = self._current_settings.get("models", [])
-        if row < 0 or row >= len(models) or len(models) <= 1:
+        if row < 0 or row >= len(models):
             return
         models.pop(row)
         active = self._current_settings.get("active_model", 0)
-        if active >= len(models):
-            self._current_settings["active_model"] = len(models) - 1
+        if active == row:
+            self._current_settings["active_model"] = None
+        elif active is not None and active > row:
+            self._current_settings["active_model"] = active - 1
         self._refresh_model_list()
         self._model_list.setCurrentRow(min(row, len(models) - 1))
-        _save_settings(self._current_settings)
+        self._persist_settings()
         self._emit_models_list_changed()
 
     def _on_model_double_clicked(self, item):
@@ -1388,9 +1428,11 @@ class ControlPanel(QWidget):
         self._current_settings["interim_interval"] = round(self._interim_interval_spin.value(), 2)
 
     def _on_ui_lang_changed(self, index):
+        if self._loading_settings:
+            return
         lang = "en" if index == 0 else "zh"
         self._current_settings["ui_lang"] = lang
-        _save_settings(self._current_settings)
+        self._persist_settings()
         from i18n import set_lang
 
         set_lang(lang)
@@ -1404,11 +1446,15 @@ class ControlPanel(QWidget):
         )
 
     def _auto_save(self):
+        if self._loading_settings:
+            return
         self._save_timer.start()
 
     def _do_auto_save(self):
+        if self._loading_settings:
+            return
         self._apply_settings()
-        _save_settings(self._current_settings)
+        self._persist_settings()
 
     def _on_prompt_preset_changed(self, index):
         from translator import DEFAULT_PROMPT, PROMPT_PRESETS
@@ -1420,13 +1466,16 @@ class ControlPanel(QWidget):
         self._apply_prompt()
 
     def _apply_prompt(self):
+        if self._loading_settings:
+            return
         text = self._prompt_edit.toPlainText().strip()
         if text:
             self._current_settings["system_prompt"] = text
             active = self.get_active_model()
             if active:
                 self.model_changed.emit(active)
-            _save_settings(self._current_settings)
+            self.settings_changed.emit(self.get_settings())
+            self._persist_settings()
             log.info("System prompt updated")
             # Update preset combo to reflect current state
             from translator import PROMPT_PRESETS
@@ -1440,6 +1489,8 @@ class ControlPanel(QWidget):
             self._prompt_preset.blockSignals(False)
 
     def _apply_settings(self):
+        if self._loading_settings:
+            return
         self._current_settings["asr_language"] = self._get_asr_lang_code()
         engine_map = {
             0: "whisper",
@@ -1495,21 +1546,142 @@ class ControlPanel(QWidget):
             )
         if hasattr(self, "_style_preset"):
             self._current_settings["style"] = self._collect_style()
+        safe_fields = frozenset({
+            "vad_threshold", "energy_threshold", "min_speech_duration",
+            "max_speech_duration", "silence_duration", "incremental_asr",
+            "interim_interval", "sensevoice_pad_seconds", "whisper_pad_seconds",
+            "timeout", "auto_save_transcript", "overlay_enabled",
+        })
         safe = {
-            k: v
-            for k, v in self._current_settings.items()
-            if k not in ("models", "system_prompt")
+            key: value for key, value in self._current_settings.items()
+            if key in safe_fields and type(value) in (bool, int, float)
         }
-        log.info(f"Settings applied: {safe}")
+        log.info("Settings applied: %s", safe)
         self.settings_changed.emit(dict(self._current_settings))
 
+    def _persist_settings(self):
+        if self._loading_settings:
+            return
+        if self._save_callback is not None:
+            self._save_callback(self.get_settings())
+        elif not self._embedded:
+            _save_settings(self._current_settings)
+
+    def configuration_pages(self):
+        if not hasattr(self, "_configuration_pages"):
+            self._configuration_pages = []
+            while self._tabs.count():
+                widget, title = self._tabs.widget(0), self._tabs.tabText(0)
+                self._tabs.removeTab(0)
+                widget.setParent(self)
+                self._configuration_pages.append((title, widget))
+            self._tabs.hide()
+        return tuple(self._configuration_pages)
+
+    def flush_pending_settings(self):
+        if self._loading_settings:
+            return
+        pending = self._save_timer.isActive() or self._prompt_debounce.isActive()
+        self._save_timer.stop()
+        self._prompt_debounce.stop()
+        if self._subtitle_widget._debounce_timer.isActive():
+            self._subtitle_widget._debounce_timer.stop()
+            self._subtitle_widget._emit_settings()
+            pending = True
+        if pending:
+            self._do_auto_save()
+
+    def load_scene_settings(self, settings):
+        self._loading_settings = True
+        self._save_timer.stop()
+        self._prompt_debounce.stop()
+        self._subtitle_widget._debounce_timer.stop()
+        controls = {obj for obj in vars(self).values() if isinstance(obj, QWidget)}
+        controls.update(obj for obj in vars(self._subtitle_widget).values() if isinstance(obj, QWidget))
+        blockers = [QSignalBlocker(obj) for obj in controls]
+        try:
+            s = deepcopy(settings)
+            s["models"] = deepcopy(self._current_settings.get("models", []))
+            self._current_settings = s
+            def combo(widget, value, data=False):
+                index = widget.findData(value) if data else widget.findText(value)
+                if index < 0 and value is not None:
+                    widget.addItem(str(value), value)
+                    index = widget.count() - 1
+                widget.setCurrentIndex(index)
+            self._asr_engine.setCurrentIndex({"whisper": 0, "funasr": 1, "anime-whisper": 2,
+                                             "remote-whisper": 3}.get(s.get("asr_engine"), 1))
+            combo(self._asr_lang, s.get("asr_language", "auto"), True)
+            combo(self._funasr_model_combo, normalize_funasr_model_key(s.get("funasr_model")), True)
+            device = s.get("asr_device", "cpu")
+            index = next((i for i in range(self._asr_device.count())
+                          if self._asr_device.itemText(i).split(" (")[0] == device), -1)
+            if index < 0:
+                self._asr_device.addItem(device)
+                index = self._asr_device.count() - 1
+            self._asr_device.setCurrentIndex(index)
+            for widget, value, defaults in ((self._audio_device, s.get("audio_device"),
+                                            {"__disabled__": 0, None: 1}),
+                                           (self._mic_device, s.get("mic_device"),
+                                            {None: 0, "__default__": 1, "default": 1})):
+                if value in defaults:
+                    widget.setCurrentIndex(defaults[value])
+                else:
+                    combo(widget, value)
+            self._populate_whisper_models(s.get("whisper_model_size", "medium"))
+            self._remote_url_edit.setText(s.get("remote_asr_url", ""))
+            self._hub_combo.setCurrentIndex(0 if s.get("hub", "ms") == "ms" else 1)
+            self._ui_lang_combo.setCurrentIndex(0 if s.get("ui_lang", "en") == "en" else 1)
+            self._auto_save_transcript_cb.setChecked(s.get("auto_save_transcript", False))
+            self._vad_mode.setCurrentIndex(["silero", "energy", "disabled"].index(s.get("vad_mode", "silero")))
+            self._vad_threshold_slider.setValue(round(s.get("vad_threshold", 0.5) * 100))
+            self._vad_threshold_label.setText(f"{self._vad_threshold_slider.value()}%")
+            self._energy_slider.setValue(round(s.get("energy_threshold", 0.03) * 1000))
+            self._energy_label.setText(f"{self._energy_slider.value()}‰")
+            for widget, key, default in ((self._min_speech, "min_speech_duration", 1.0),
+                    (self._max_speech, "max_speech_duration", 8.0),
+                    (self._silence_duration, "silence_duration", 0.8),
+                    (self._interim_interval_spin, "interim_interval", 1.0),
+                    (self._sensevoice_pad_seconds, "sensevoice_pad_seconds", 0.5),
+                    (self._whisper_pad_seconds, "whisper_pad_seconds", 0.5),
+                    (self._timeout_spin, "timeout", 5)):
+                widget.setValue(s.get(key, default))
+            self._silence_mode.setCurrentIndex(0 if s.get("silence_mode", "auto") == "auto" else 1)
+            self._silence_duration.setEnabled(self._silence_mode.currentIndex() == 1)
+            self._incremental_asr_cb.setChecked(s.get("incremental_asr", True))
+            self._interim_interval_spin.setEnabled(self._incremental_asr_cb.isChecked())
+            from translator import DEFAULT_PROMPT, PROMPT_PRESETS
+            prompt = s.get("system_prompt", DEFAULT_PROMPT)
+            self._prompt_edit.setPlainText(prompt)
+            matched = next((self._prompt_preset.findData(key) for key, value in PROMPT_PRESETS.items()
+                            if value.strip() == prompt.strip()), self._prompt_preset.findData("custom"))
+            self._prompt_preset.setCurrentIndex(matched)
+            from subtitle_overlay import DEFAULT_STYLE
+            style = {**DEFAULT_STYLE, **s.get("style", {})}
+            self._apply_style_to_controls(style)
+            self._style_preset.setCurrentIndex(self._preset_keys.index(style.get("preset", "default"))
+                                             if style.get("preset", "default") in self._preset_keys else 0)
+            self._subtitle_widget.update_settings(s.get("subtitle_mode", {}))
+            self._subtitle_widget._click_through_check.setChecked(s.get("subtitle_mode", {}).get("click_through", False))
+            self._subtitle_widget._update_win_bg_controls_state()
+            self._current_settings["subtitle_mode"] = deepcopy(self._subtitle_widget._settings)
+            self._on_engine_changed_whisper_vis(self._asr_engine.currentIndex())
+            self._update_whisper_size_label()
+            self._refresh_model_list()
+        finally:
+            blockers.clear()
+            self._loading_settings = False
+        self.settings_changed.emit(self.get_settings())
+        self._emit_models_list_changed()
+        self.subtitle_settings_changed.emit(deepcopy(self._subtitle_widget._settings))
+
     def get_settings(self):
-        return dict(self._current_settings)
+        return deepcopy(self._current_settings)
 
     def get_active_model(self) -> dict | None:
         models = self._current_settings.get("models", [])
         idx = self._current_settings.get("active_model", 0)
-        if 0 <= idx < len(models):
+        if idx is not None and 0 <= idx < len(models):
             return models[idx]
         return None
 

@@ -1,4 +1,95 @@
 # LiveTranslate English UI strings
+desktop_title: 'LiveTranslate — Desktop Workspace'
+desktop_navigation: 'Workspace navigation'
+desktop_live: 'Live translation'
+desktop_scenes: 'Scenes'
+desktop_models_audio: 'Models & audio'
+desktop_models_audio_short: 'Models / audio'
+desktop_subtitles_style: 'Subtitles & appearance'
+desktop_settings: 'Settings'
+desktop_appearance: 'Application appearance'
+desktop_scene: 'Scene'
+desktop_start: 'Start translation'
+desktop_workspace: 'Desktop workspace'
+desktop_diagnostics: 'Details'
+desktop_intro_live: 'Select a scene, then start listening. Outputs can be opened independently.'
+desktop_intro_scenes: 'Reusable task settings. Local credentials stay on this device.'
+desktop_intro_models_audio: 'Configure recognition, translation and audio inputs for the active scene.'
+desktop_intro_subtitles_style: 'Independent overlay and OBS subtitle appearance.'
+desktop_intro_settings: 'Application preferences, storage and diagnostics.'
+desktop_intro_runtime_status: 'Current pipeline state and recovery actions. No automatic connection tests.'
+scene_more: 'More'
+scene_languages: 'Languages'
+desktop_pause: 'Pause'
+desktop_overlay: 'Overlay'
+desktop_subtitle: 'OBS subtitles'
+desktop_source: 'Source'
+desktop_target: 'Target'
+desktop_model: 'Translation model'
+desktop_transcription_only: 'Transcription only'
+desktop_missing_model: 'This scene references a removed model. Map a local model or explicitly select transcription only before starting.'
+desktop_no_model: 'No translation model selected. Configure a model, or explicitly start in transcription-only mode.'
+desktop_empty: 'Choose a scene and click Start. Your bilingual transcript will appear here.'
+desktop_configure: 'Configure models & audio'
+desktop_transcript: 'Bilingual transcript'
+desktop_both: 'Original + translation'
+desktop_original: 'Original'
+desktop_translation: 'Translation'
+desktop_copy: 'Copy'
+desktop_export: 'Export visible transcript'
+desktop_clear: 'Clear'
+desktop_auto_scroll: 'Auto-scroll'
+desktop_visible_scope: 'Latest 50 messages only. Export includes visible records; full transcripts are available in Settings.'
+desktop_theme: 'Workspace theme (subtitle styles are independent)'
+desktop_theme_system: 'Follow system'
+desktop_theme_light: 'Light'
+desktop_theme_dark: 'Dark'
+desktop_show_log: 'Show log'
+desktop_quit: 'Quit'
+desktop_open_transcripts: 'Open full transcripts folder'
+desktop_message_pending: 'Awaiting translation'
+desktop_message_streaming: 'Translating'
+desktop_message_completed: 'Completed'
+desktop_message_failed: 'Translation failed'
+desktop_loading: 'Loading / switching'
+desktop_running: 'Running'
+desktop_ready: 'Ready / paused'
+desktop_paused: 'Audio paused'
+desktop_waiting_audio: 'Waiting for audio'
+desktop_audio_active: 'Audio input active'
+desktop_tokens: 'Tokens in/out'
+desktop_cost: 'Cost'
+desktop_on: 'On'
+desktop_off: 'Off'
+desktop_tray_hint: 'LiveTranslate is still running. Restore the workspace from the tray menu.'
+desktop_no_tray: 'The system tray is unavailable. Quit LiveTranslate?'
+scene_description: 'Scenes save task settings, not API credentials. Activate a scene before editing its configuration.'
+scene_new: 'New'
+scene_template: 'From template'
+scene_duplicate: 'Duplicate'
+scene_rename: 'Rename'
+scene_edit: 'Edit settings'
+scene_delete: 'Delete'
+scene_activate: 'Activate'
+scene_map: 'Map local connections'
+scene_import: 'Import JSON'
+scene_export: 'Export JSON'
+scene_active: 'Active'
+scene_unavailable: 'Unavailable — select an explicit replacement before activation'
+scene_mapping_hint: 'Select a local model (or transcription only), audio and ASR devices before activation. Imports never connect or start automatically.'
+scene_name: 'Scene name'
+scene_template_video: 'Video watching'
+scene_template_meeting: 'Meeting translation'
+scene_template_obs: 'OBS subtitles'
+scene_last: 'Keep at least one scene.'
+scene_delete_confirm: 'Delete this scene?'
+scene_replacement: 'Select a replacement. Deletion waits for successful activation.'
+scene_privacy: 'Review the exported name and optional prompt for private information. Credentials, addresses, devices, IDs and session records are excluded; private text cannot be detected automatically.'
+scene_include_prompt: 'Include system prompt (opt in)'
+scene_consent: 'I reviewed this preview and agree to share it'
+scene_too_large: 'Scene JSON exceeds 1 MiB.'
+scene_error: 'Scene operation failed'
+scene_edit_switch: 'Activate this scene before editing? Current edits will be saved first.'
 
 # Overlay
 translating: "translating..."
@@ -327,3 +418,53 @@ subwin_anim_slide_left: "Slide Left"
 subwin_anim_slide_right: "Slide Right"
 subwin_anim_slide_up: "Slide Up"
 subwin_anim_slide_down: "Slide Down"
+desktop_runtime_status: Runtime Status
+status_section_audio: Audio
+status_section_asr: Speech recognition
+status_section_translation: Translation (passive request status)
+status_section_outputs: Outputs
+status_configure: Configure
+status_test_connection: Test connection
+status_check_model: Check model
+status_reconnect: Reconnect
+status_asr_issue: View status
+status_recovery_hint: Configure, test, then reconnect.
+status_paused: Paused
+status_unavailable: ASR unavailable
+status_disconnected: Disconnected
+status_loading: Loading
+status_ready: Ready
+status_untested: Not tested
+status_off: 'Off'
+status_checking: Checking…
+status_success: Check succeeded
+status_invalid_url: Use an HTTP(S) URL without credentials, query or fragment.
+status_http_error: Server returned an HTTP error.
+status_protocol_error: Server health response is incompatible.
+status_response_too_large: Server health response is too large.
+status_timeout: Connection check timed out.
+status_connection_error: Could not connect to the ASR server.
+status_model_missing: Model is not cached. Configure or download it first.
+status_worker_not_ready: Model cached; worker not ready. Reconnect to load it.
+status_disabled: Audio disabled
+status_waiting_audio: Waiting for audio
+status_audio_active: Audio active
+status_completed: Last request completed (not a health test)
+status_request_failed: Last request failed
+status_requesting: Request pending
+status_both_outputs: Overlay and OBS subtitles enabled
+status_overlay_output: Overlay enabled
+status_subtitle_output: OBS subtitles enabled
+
+start_requested: "Starting translation…"
+start_pausing: "Pausing translation…"
+start_blocked_asr: "Not started: ASR is not connected. Speech recognition and translation are inactive. Click View status to configure, test, or reconnect."
+start_wait_asr: "Translation has not started: ASR is still loading or connecting. Wait for it to become ready, then click Start translation again."
+start_succeeded: "Translation started. Waiting for speech from the selected audio input."
+start_paused: "Translation paused. Click Start translation to resume."
+start_failed: "Translation could not start. Check the audio input and runtime status."
+start_quitting: "The application is exiting; translation cannot start."
+run_not_started: "Not started"
+run_connecting: "Connecting · translation inactive"
+run_active: "Running"
+run_paused: "Paused"

@@ -341,8 +341,8 @@ class ChatMessage(QWidget):
             QApplication.clipboard().setText(f"{self._original}\n{self._translated}")
         elif action == clear_list:
             overlay = self.window()
-            if hasattr(overlay, '_on_clear'):
-                overlay._on_clear()
+            if hasattr(overlay, 'clear'):
+                overlay.clear()
         elif action in (export_orig, export_trans, export_both):
             mode = {export_orig: "original", export_trans: "translation", export_both: "both"}[action]
             overlay = self.window()
@@ -836,8 +836,10 @@ class DragHandle(QWidget):
         self._model_combo.clear()
         for m in models:
             self._model_combo.addItem(m.get("name", m.get("model", "?")))
-        if 0 <= active_index < self._model_combo.count():
+        if active_index is not None and 0 <= active_index < self._model_combo.count():
             self._model_combo.setCurrentIndex(active_index)
+        else:
+            self._model_combo.setCurrentIndex(-1)
         self._model_combo.blockSignals(False)
 
     @property
@@ -971,7 +973,7 @@ class SubtitleOverlay(QWidget):
         self._handle.start_clicked.connect(self.start_requested.emit)
         self._handle.stop_clicked.connect(self.stop_requested.emit)
         self._handle.hide_clicked.connect(self.hide_requested.emit)
-        self._handle.clear_clicked.connect(self._on_clear)
+        self._handle.clear_clicked.connect(self.clear)
         self._handle.quit_clicked.connect(self.quit_requested.emit)
         self._handle.mode_changed.connect(self._on_mode_changed)
         self._handle.position_changed.connect(self.position_changed)

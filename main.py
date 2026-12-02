@@ -43,7 +43,12 @@ import torch  # noqa: F401
 from audio_capture import AudioCapture
 from vad_processor import VADProcessor
 from asr_client import ASRClient, ASRWorkerError, ASRWorkerExited, ASRWorkerTimeout
-from translator import Translator, RepetitionError
+from translator import Translator, RepetitionError, DEFAULT_PROMPT
+from pipeline_output import PipelineOutput
+from scene_coordinator import SceneCoordinator
+from session_state import SessionState
+from desktop_window import DesktopWindow
+from copy import deepcopy
 from transcript_writer import TranscriptWriter
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog, QMessageBox
@@ -161,6 +166,16 @@ class LiveTranslateApp:
         self._running = False
         self._paused = False
         self._asr_ready = False  # True when ASR model is loaded
+        self._context_generation = 0
+        self._context_lock = threading.RLock()
+        self._task_context = threading.local()
+        self._scene_busy = False
+        self._quitting = False
+        self._applying_scene = False
+        self._transcript_pending = set()
+        self._subtitle_enabled = False
+        self._subtitle_languages = set()
+        self._output = PipelineOutput(lambda: self._context_generation)
 
         self._audio = AudioCapture(
             device=config["audio"].get("device"),
@@ -208,19 +223,8 @@ class LiveTranslateApp:
         self._asr_worker_baseline_mb = None
         self._asr_recycle_delta_mb = 2048
         self._target_language = config["translation"]["target_language"]
-        self._translator = Translator(
-            api_base=config["translation"]["api_base"],
-            api_key=config["translation"]["api_key"],
-            model=config["translation"]["model"],
-            target_language=self._target_language,
-            max_tokens=config["translation"]["max_tokens"],
-            temperature=config["translation"]["temperature"],
-            streaming=config["translation"]["streaming"],
-            system_prompt=config["translation"].get("system_prompt"),
-        )
-        self._translator.set_context_turns(
-            config["translation"].get("context_window", 0)
-        )
+        # 等主窗口应用本地模型配置后再创建客户端，空的公共默认密钥不影响启动。
+        self._translator = None
         self._overlay = None
         self._subwin = None
         self._panel = None
@@ -280,8 +284,52 @@ class LiveTranslateApp:
     def _on_models_list_changed(self, models: list, active_idx: int):
         if self._overlay:
             self._overlay.set_models(models, active_idx)
+        if not self._applying_scene and self._panel:
+            self._on_model_changed(self._panel.get_active_model())
 
     def _on_settings_changed(self, settings):
+        if self._applying_scene:
+            return
+        runtime = getattr(self, "_desktop_runtime", None)
+        if runtime is not None:
+            return runtime.apply_settings(settings)
+        return self.apply_runtime_settings(settings)
+
+    def validate_scene_settings(self, settings):
+        output = settings.get("audio_device")
+        mic = settings.get("mic_device")
+        if output in (None, "__disabled__") and mic in (None, "__default__", "default"):
+            return
+        # 校验与实际 WASAPI 查找规则一致，防止跨 host API 的同名设备触发回退。
+        wasapi = self._audio._get_wasapi_info()
+        if wasapi is None:
+            raise ValueError("WASAPI is unavailable. Select a supported audio device before activating the scene.")
+        devices = [self._audio._pa.get_device_info_by_index(i)
+                   for i in range(self._audio._pa.get_device_count())]
+        devices = [d for d in devices if d.get("hostApi") == wasapi["index"]]
+        loopbacks = [d for d in devices if d.get("isLoopbackDevice")]
+        output_names = [d["name"] for d in devices if d.get("maxOutputChannels", 0) > 0
+                        and not d.get("isLoopbackDevice")
+                        and any(d["name"] in loopback["name"] for loopback in loopbacks)]
+        mic_names = [d["name"] for d in devices if d.get("maxInputChannels", 0) > 0
+                     and not d.get("isLoopbackDevice")]
+        if output not in (None, "__disabled__") and output not in output_names:
+            raise ValueError("Audio device is unavailable. Select an output device before activating the scene.")
+        if mic not in (None, "__default__", "default") and mic not in mic_names:
+            raise ValueError("Microphone device is unavailable. Select a microphone before activating the scene.")
+
+    def apply_scene_settings(self, settings):
+        self._last_apply_failure = None
+        self.validate_scene_settings(settings)
+        self._applying_scene = True
+        try:
+            self._panel.load_scene_settings(settings)
+            return self.apply_runtime_settings(self._panel.get_settings())
+        finally:
+            self._applying_scene = False
+
+    def apply_runtime_settings(self, settings):
+        self._last_apply_failure = None
         self._vad.update_settings(settings)
         if "style" in settings and self._overlay:
             self._overlay.apply_style(settings["style"])
@@ -301,18 +349,20 @@ class LiveTranslateApp:
                 "hub",
             )
         ):
-            self._switch_asr_engine(
+            if not self._switch_asr_engine(
                 settings.get(
                     "asr_engine",
                     self._asr_type or self._config["asr"].get("asr_engine", "funasr"),
                 )
-            )
+            ):
+                self._last_apply_failure = "asr"
+                return False
         if "audio_device" in settings:
             old_device = self._audio._device_name
             self._audio.set_device(settings["audio_device"])
             if old_device != settings.get("audio_device"):
-                self._vad.flush()
-                self._vad._reset()
+                with self._vad_lock:
+                    self._vad._reset()
                 if self._overlay:
                     self._overlay.update_monitor(0.0, 0.0)
         if "mic_device" in settings:
@@ -329,6 +379,9 @@ class LiveTranslateApp:
             self._translator.set_timeout(settings["timeout"])
         if "auto_save_transcript" in settings:
             self._transcript.set_enabled(settings["auto_save_transcript"])
+        if self._applying_scene:
+            self._on_model_changed(self._panel.get_active_model(), force=True)
+        return True
 
     def _mark_asr_unavailable(self, reason: str, client=None):
         with self._asr_lock:
@@ -352,6 +405,8 @@ class LiveTranslateApp:
                     current.terminate()
                 except Exception:
                     pass
+        self.invalidate_context()
+        self._publish_asr_status("unavailable", "ASR worker unavailable")
         log.warning(f"ASR worker unavailable: {reason}")
         if self._overlay:
             self._overlay.update_asr_device("ASR unavailable")
@@ -428,7 +483,7 @@ class LiveTranslateApp:
             from asr_remote import RemoteASREngine
 
             url = config.get("remote_asr_url") or "http://127.0.0.1:8765"
-            engine = RemoteASREngine(server_url=url)
+            engine = RemoteASREngine(server_url=url, health_verified=config.get("health_verified", False))
             language = config.get("language")
             if language:
                 engine.set_language(language)
@@ -450,25 +505,30 @@ class LiveTranslateApp:
 
     def _on_target_language_changed(self, lang: str):
         self._target_language = lang
-        log.info(f"Target language: {lang}")
-        if self._translator:
-            self._translator.set_target_language(lang)
         if self._panel:
-            settings = self._panel.get_settings()
-            settings["target_language"] = lang
-            from control_panel import _save_settings
+            self._panel._current_settings["target_language"] = lang
+            self._on_model_changed(self._panel.get_active_model())
+            self._panel._persist_settings()
+        elif self._translator:
+            self._translator = self._translator.with_target_language(lang)
 
-            _save_settings(settings)
-
-    def _on_model_changed(self, model_config: dict):
+    def _on_model_changed(self, model_config, force=False):
+        if self._applying_scene and not force:
+            return
+        if not force:
+            self.invalidate_context()
+        if model_config is None or not model_config.get("api_base") or not model_config.get("model"):
+            self._translator = None
+            self._input_price = self._output_price = 0
+            return
         log.info(
             f"Switching translator: {model_config['name']} ({model_config['model']})"
         )
         prompt = None
         if self._panel:
-            prompt = self._panel.get_settings().get("system_prompt")
+            prompt = self._panel.get_settings().get("system_prompt", DEFAULT_PROMPT)
         if not prompt:
-            prompt = self._config["translation"].get("system_prompt")
+            prompt = DEFAULT_PROMPT
         timeout = 10
         if self._panel:
             timeout = self._panel.get_settings().get("timeout", 10)
@@ -497,7 +557,12 @@ class LiveTranslateApp:
         self._input_price = model_config.get("input_price", 0)
         self._output_price = model_config.get("output_price", 0)
 
-    def _switch_asr_engine(self, engine_type: str):
+    def _publish_asr_status(self, state, error=""):
+        runtime = getattr(self, "_desktop_runtime", None)
+        if runtime is not None:
+            runtime.status.pipeline_changed.emit(state, error)
+
+    def _switch_asr_engine(self, engine_type: str, force=False, health_verified=False):
         settings = self._panel.get_settings() if self._panel else {}
         engine_type, funasr_model = normalize_asr_engine_selection(
             engine_type, settings.get("funasr_model", self._funasr_model_key)
@@ -545,11 +610,20 @@ class LiveTranslateApp:
                 and current_asr is not None
                 and current_asr.status == "ready"
             )
-            if current_ready and self._asr_signature == signature:
-                return
+            if not force and current_ready and self._asr_signature == signature:
+                self._publish_asr_status("ready")
+                return True
             if not current_ready:
                 self._asr_ready = False
 
+        runtime = getattr(self, "_desktop_runtime", None)
+        if runtime is not None and engine_type == "remote-whisper" and remote_asr_url == getattr(runtime, "_verified_scene_url", None):
+            health_verified = True
+        if engine_type == "remote-whisper" and runtime is not None and not health_verified:
+            runtime.schedule_remote_reconnect(remote_asr_url)
+            return True
+
+        self._publish_asr_status("loading")
         log.info(f"Switching ASR worker: {self._asr_type} -> {engine_type}")
         # Reset interim state for the engine boundary. The active worker is
         # stopped before the target worker starts loading.
@@ -558,8 +632,8 @@ class LiveTranslateApp:
         self._last_interim_samples = 0
         self._last_interim_check_time = 0.0
         self._interim_committed_tail = ""
-        self._vad.flush()
-        self._vad._reset()
+        with self._vad_lock:
+            self._vad._reset()
 
         cached = is_asr_cached(engine_type, cache_model_key, hub)
         display_name = ASR_DISPLAY_NAMES.get(engine_type, engine_type)
@@ -573,9 +647,7 @@ class LiveTranslateApp:
         elif engine_type == "funasr":
             display_name = funasr_display_name(funasr_model)
 
-        parent = (
-            self._panel if self._panel and self._panel.isVisible() else self._overlay
-        )
+        parent = self._panel.window() if self._panel else self._overlay
 
         worker_config = {
             "engine_type": engine_type,
@@ -634,7 +706,7 @@ class LiveTranslateApp:
                         self._asr_ready = (
                             self._asr is not None and self._asr.status == "ready"
                         )
-                    return
+                    return False
 
         with self._asr_lock:
             old_asr = self._asr
@@ -662,6 +734,27 @@ class LiveTranslateApp:
             self._asr_restart_state = None
             self._asr_worker_baseline_mb = None
             self._asr_generation += 1
+
+        if engine_type == "remote-whisper" and health_verified:
+            if old_asr is not None:
+                old_asr.shutdown()
+            try:
+                worker_config["health_verified"] = True
+                client = self._load_engine_client(worker_config)
+                with self._asr_lock:
+                    self._asr = client
+                    self._asr_type = engine_type
+                    self._asr_signature = signature
+                    self._asr_config = dict(worker_config)
+                    self._asr_ready = True
+                    self._asr_restart_state = dict(target_state)
+                self._publish_asr_status("ready")
+                if self._overlay:
+                    self._overlay.update_asr_device(display_name)
+                return True
+            except Exception:
+                self._publish_asr_status("unavailable", "Remote ASR activation failed")
+                return False
 
         dlg = _ModelLoadDialog(
             t("loading_model").format(name=display_name), parent=parent
@@ -737,8 +830,9 @@ class LiveTranslateApp:
                 self._overlay.update_asr_device(
                     f"{display_name} [{target_state['device_label']}]"
                 )
+            self._publish_asr_status("ready")
             log.info(f"ASR worker ready: {engine_type} on {device}")
-            return
+            return True
 
         if restored_asr[0] is not None:
             _activate_asr(restored_asr[0], old_state)
@@ -747,21 +841,12 @@ class LiveTranslateApp:
                 self._overlay.update_asr_device(
                     f"{restored_name} [{old_state.get('device_label', old_state['device'])}]"
                 )
-            QMessageBox.warning(
-                parent,
-                t("error_title"),
-                t("error_load_asr").format(
-                    error=(
-                        f"{load_error[0] or 'unknown error'}\n"
-                        f"{t('asr_restore_succeeded')}"
-                    )
-                ),
-            )
+            self._publish_asr_status("unavailable", "Target ASR load failed; previous worker restored")
             log.info(
                 f"Previous ASR worker restored: "
                 f"{old_state.get('type')} on {old_state.get('device')}"
             )
-            return
+            return False
 
         error = load_error[0] or "unknown error"
         if restore_error[0]:
@@ -769,14 +854,11 @@ class LiveTranslateApp:
                 f"{error}\n"
                 f"{t('asr_restore_failed').format(error=restore_error[0])}"
             )
-        QMessageBox.warning(
-            parent,
-            t("error_title"),
-            t("error_load_asr").format(error=error),
-        )
+        self._publish_asr_status("unavailable", "ASR load failed")
 
         if self._overlay:
             self._overlay.update_asr_device("ASR unavailable")
+        return False
 
     def _mem_snapshot(self) -> dict:
         rss_mb = self._mem_proc.memory_info().rss / 1024 / 1024
@@ -838,6 +920,9 @@ class LiveTranslateApp:
             pass
 
     def _run_asr(self, audio: np.ndarray, kind: str, **kwargs):
+        generation = self._task_generation()
+        if not self._context_valid(generation):
+            return None, 0.0
         audio_seconds = len(audio) / 16000
         asr_start = time.perf_counter()
         # Snapshot the active client under the lock, then release it: the blocking
@@ -853,6 +938,13 @@ class LiveTranslateApp:
         try:
             self._apply_pending_asr_settings(client, asr_type, funasr_key)
             result = client.transcribe(audio, **kwargs)
+            if asr_type == "remote-whisper" and client.status != "ready":
+                with self._asr_lock:
+                    if self._asr is client:
+                        self._asr_ready = False
+                self.invalidate_context()
+                self._publish_asr_status("disconnected", client.last_error)
+                return None, 0.0
         except (ASRWorkerExited, ASRWorkerTimeout) as exc:
             asr_ms = (time.perf_counter() - asr_start) * 1000
             self._log_mem_after_asr(f"{kind}:error", audio_seconds, asr_ms)
@@ -879,6 +971,8 @@ class LiveTranslateApp:
                 self._asr_restart_count = 0
         asr_ms = (time.perf_counter() - asr_start) * 1000
         self._log_mem_after_asr(kind, audio_seconds, asr_ms)
+        if not self._context_valid(generation):
+            return None, 0.0
         return result, asr_ms
 
     def _start_worker_from_state(self, state: dict, expected_gen: int) -> bool:
@@ -914,6 +1008,7 @@ class LiveTranslateApp:
             except Exception:
                 pass
             return False
+        self._publish_asr_status("ready")
         name = state.get("display_name") or state.get("type")
         if self._overlay:
             self._overlay.update_asr_device(
@@ -944,6 +1039,7 @@ class LiveTranslateApp:
             self._asr_worker_baseline_mb = None
             self._asr_generation += 1
             gen = self._asr_generation
+        self._publish_asr_status("loading")
         try:
             dead_client.shutdown()
         except Exception:
@@ -1077,91 +1173,125 @@ class LiveTranslateApp:
                     self._total_completion_tokens * self._output_price) / 1_000_000
         return 0.0
 
-    def _translate_async(self, msg_id, text, source_lang, extra_langs=None):
-        """Translate text and update UI with streaming display."""
+    def _task_generation(self):
+        return getattr(self._task_context, "generation", self._context_generation)
+
+    def _context_valid(self, generation):
+        return generation == self._context_generation and not self._quitting
+
+    def invalidate_context(self):
+        with self._context_lock:
+            self._context_generation += 1
+            for msg_id in self._transcript_pending:
+                self._transcript.finalize_no_translation(msg_id)
+            self._transcript_pending.clear()
+            while True:
+                try:
+                    self._asr_queue.get_nowait()
+                except queue.Empty:
+                    break
+            audio_queue = getattr(getattr(self, "_audio", None), "audio_queue", None)
+            if audio_queue is not None:
+                while True:
+                    try:
+                        audio_queue.get_nowait()
+                    except queue.Empty:
+                        break
+            with self._vad_lock:
+                self._vad._reset()
+            self._interim_active = False
+            self._interim_pending = ""
+            self._last_interim_samples = 0
+            self._last_interim_check_time = 0.0
+            self._interim_committed_tail = ""
+            if self._subwin:
+                self._output.post(self._context_generation, self._subwin.cancel_pending_text)
+            return self._context_generation
+
+    def clear_output(self):
+        generation = self.invalidate_context()
+        if self._subwin:
+            self._output.post(generation, self._subwin.clear)
+
+    def _post_output(self, generation, method, *args):
+        overlay = self._overlay
+        if overlay:
+            self._output.post(generation, lambda: getattr(overlay, method)(*args))
+
+    def _post_subtitle(self, generation, text, translations):
+        if self._subwin:
+            self._output.post(generation, lambda: self._subwin.update_text(text, translations)
+                              if self._subtitle_enabled else None)
+
+    def _translate_async(self, msg_id, text, source_lang, extra_langs=None,
+                         translator=None, target=None, generation=None):
+        translator = translator if translator is not None else self._translator
+        target = target if target is not None else self._target_language
+        generation = self._task_generation() if generation is None else generation
+        if not self._context_valid(generation) or translator is None:
+            return
         try:
             tl_start = time.perf_counter()
-            translated = None
-            for partial in self._translator.translate_iter(text, source_lang):
+            translated = ""
+            for partial in translator.translate_iter(text, source_lang):
+                if not self._context_valid(generation):
+                    return
                 translated = partial
-                if self._overlay:
-                    self._overlay.update_streaming(msg_id, partial)
+                self._post_output(generation, "update_streaming", msg_id, partial)
             tl_ms = (time.perf_counter() - tl_start) * 1000
-            self._translate_count += 1
-            pt, ct = self._translator.last_usage
-            self._total_prompt_tokens += pt
-            self._total_completion_tokens += ct
-            cost = self._compute_cost()
-            log.info(f"Translate ({tl_ms:.0f}ms): {translated}")
-            if translated:
-                self._transcript.write_translation(msg_id, translated)
-            else:
-                self._transcript.finalize_no_translation(msg_id)
-            if self._overlay:
-                self._overlay.update_translation(msg_id, translated, tl_ms)
-                self._overlay.update_stats(
-                    self._asr_count,
-                    self._translate_count,
-                    self._total_prompt_tokens,
-                    self._total_completion_tokens,
-                    cost,
-                )
-            if self._subwin and self._subwin.isVisible() and translated:
-                tl_dict = {self._target_language: translated}
+            with self._context_lock:
+                if not self._context_valid(generation):
+                    return
+                self._translate_count += 1
+                pt, ct = translator.last_usage
+                self._total_prompt_tokens += pt
+                self._total_completion_tokens += ct
+                if translated:
+                    self._transcript.write_translation(msg_id, translated)
+                else:
+                    self._transcript.finalize_no_translation(msg_id)
+                self._transcript_pending.discard(msg_id)
+                self._post_output(generation, "update_translation", msg_id, translated or "", tl_ms)
+                self._post_output(generation, "update_stats", self._asr_count, self._translate_count,
+                                  self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
+            if self._subtitle_enabled and translated:
+                translations = {target: translated}
                 if extra_langs:
-                    self._translate_extra_langs(text, source_lang, extra_langs, tl_dict)
-                self._subwin.update_text(text, tl_dict)
-        except RepetitionError:
-            log.warning("Repetition loop detected, model may not support structured output well")
-            self._transcript.finalize_no_translation(msg_id)
-            if self._overlay:
-                self._overlay.update_translation(
-                    msg_id, f"[{t('error_repetition')}]", 0
-                )
-        except Exception as e:
-            import openai
-            if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
-                              openai.AuthenticationError, openai.APIStatusError,
-                              TimeoutError, ConnectionError)):
-                log.warning(f"Translate error: {e}")
-            else:
-                log.error(f"Translate error: {e}", exc_info=True)
-            self._transcript.finalize_no_translation(msg_id)
-            if self._overlay:
-                self._overlay.update_translation(msg_id, f"[error: {e}]", 0)
+                    self._translate_extra_langs(text, source_lang, extra_langs, translations,
+                                               translator, generation)
+                self._post_subtitle(generation, text, translations)
+        except Exception as exc:
+            with self._context_lock:
+                if not self._context_valid(generation):
+                    return
+                log.warning("Translation failed: %s", type(exc).__name__)
+                self._transcript.finalize_no_translation(msg_id)
+                self._transcript_pending.discard(msg_id)
+                error = f"[{t('error_repetition')}]" if isinstance(exc, RepetitionError) else "[Translation failed]"
+                self._post_output(generation, "update_translation", msg_id, error, 0)
 
-    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict):
-        """Translate into additional languages for subtitle window (parallel)."""
+    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict,
+                              translator, generation):
         from concurrent.futures import as_completed
-
-        def _do_translate(lang):
-            translator = self._translator.with_target_language(lang)
-            return lang, translator.translate(text, source_lang)
-
-        futures = []
-        for lang in extra_langs:
-            futures.append(self._tl_executor.submit(_do_translate, lang))
-
+        def translate(lang):
+            if not self._context_valid(generation):
+                return lang, None
+            return lang, translator.with_target_language(lang).translate(text, source_lang)
+        futures = [self._tl_executor.submit(translate, lang) for lang in extra_langs]
         for future in as_completed(futures):
+            if not self._context_valid(generation):
+                return
             try:
                 lang, result = future.result()
-                tl_dict[lang] = result
-                log.info(f"Extra translate [{lang}]: {result}")
-            except Exception as e:
-                import openai
-                if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
-                                  openai.AuthenticationError, openai.APIStatusError,
-                                  TimeoutError, ConnectionError)):
-                    log.warning(f"Extra translate error: {e}")
-                else:
-                    log.error(f"Extra translate error: {e}", exc_info=True)
+                if result:
+                    tl_dict[lang] = result
+            except Exception as exc:
+                log.warning("Additional translation failed: %s", type(exc).__name__)
 
-    def _translate_subwin_only(self, text, source_lang, extra_langs):
-        """Translate only for subtitle window when primary target == source language."""
-        tl_dict = {self._target_language: text}  # same language, use original
-        self._translate_extra_langs(text, source_lang, extra_langs, tl_dict)
-        if self._subwin and self._subwin.isVisible():
-            self._subwin.update_text(text, tl_dict)
+    def _translate_subwin_only(self, text, source_lang, extra_langs, translator, target, generation):
+        translations = {target: text}
+        self._translate_extra_langs(text, source_lang, extra_langs, translations, translator, generation)
+        self._post_subtitle(generation, text, translations)
 
     def start(self):
         if self._running:
@@ -1171,7 +1301,13 @@ class LiveTranslateApp:
         self._asr_queue = queue.Queue(maxsize=16)
         self._running = True
         self._paused = False
-        self._audio.start()
+        try:
+            self._audio.start()
+        except Exception:
+            self._running = False
+            self._paused = True
+            self._audio.stop()
+            raise
         self._capture_thread = threading.Thread(
             target=self._capture_loop, daemon=True
         )
@@ -1194,32 +1330,20 @@ class LiveTranslateApp:
         log.info("Pipeline started (capture + ASR threads)")
 
     def stop(self):
+        self._quitting = True
+        self.invalidate_context()
         self._running = False
         self._audio.stop()
         if self._capture_thread:
             self._capture_thread.join(timeout=3)
             self._capture_thread = None
-        self._asr_queue.put(None)
+        self._asr_queue.put_nowait(None)
         if self._asr_thread:
             self._asr_thread.join(timeout=10)
             if self._asr_thread.is_alive():
                 log.warning("ASR thread still running after timeout, proceeding with cleanup")
             self._asr_thread = None
-        # Flush remaining VAD buffer after pipeline threads are done
-        if self._interim_active:
-            remaining = self._vad.force_flush()
-            if remaining is not None and self._asr_ready:
-                self._process_interim_final(remaining)
-        else:
-            remaining = self._vad.flush()
-            if remaining is not None and self._asr_ready:
-                self._process_segment(remaining)
-        self._interim_active = False
-        self._interim_pending = ""
-        self._last_interim_samples = 0
-        self._last_interim_check_time = 0.0
-        self._interim_committed_tail = ""
-        self._tl_executor.shutdown(wait=True)
+        self._tl_executor.shutdown(wait=False, cancel_futures=True)
         self._transcript.close()
         if self._mem_periodic_timer is not None:
             try:
@@ -1239,6 +1363,7 @@ class LiveTranslateApp:
 
     def pause(self):
         self._paused = True
+        self.invalidate_context()
         self._interim_active = False
         self._interim_pending = ""
         self._last_interim_samples = 0
@@ -1249,10 +1374,16 @@ class LiveTranslateApp:
         log.info("Pipeline paused")
 
     def resume(self):
+        if self._quitting or self._scene_busy:
+            return
+        if not self._running:
+            self.start()
+            return
         self._paused = False
         log.info("Pipeline resumed")
 
     def _process_segment(self, speech_segment):
+        self._task_context.generation = self._task_generation()
         """Run ASR + translation on a speech segment. Called from ASR thread and stop()."""
         seg_len = len(speech_segment) / 16000
         log.info(f"Speech segment: {seg_len:.1f}s")
@@ -1294,62 +1425,7 @@ class LiveTranslateApp:
             )
             return
 
-        self._asr_count += 1
-        self._msg_id += 1
-        msg_id = self._msg_id
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        log.info(f"ASR [{source_lang}] ({asr_ms:.0f}ms): {original_text}")
-
-        if self._overlay:
-            self._overlay.add_message(
-                msg_id, timestamp, original_text, source_lang, asr_ms
-            )
-        self._transcript.write_original(msg_id, timestamp, original_text)
-
-        # Store for subtitle window (translation will be added later)
-        self._last_original = original_text
-        self._last_msg_id = msg_id
-
-        target_lang = self._target_language
-
-        # Collect extra languages needed by subtitle window (beyond the primary target)
-        extra_langs = set()
-        if self._subwin and self._subwin.isVisible():
-            subwin_langs = self._subwin.get_target_languages()
-            # Remove primary target and source (no need to translate those)
-            extra_langs = subwin_langs - {target_lang, source_lang}
-
-        if source_lang == target_lang:
-            log.info(f"Same language ({source_lang}), no translation")
-            self._transcript.finalize_no_translation(msg_id)
-            if self._overlay:
-                self._overlay.update_translation(msg_id, "", 0)
-                self._overlay.update_stats(
-                    self._asr_count,
-                    self._translate_count,
-                    self._total_prompt_tokens,
-                    self._total_completion_tokens,
-                    self._compute_cost(),
-                )
-            if self._subwin and self._subwin.isVisible():
-                # Primary is same language; still need to translate extra langs
-                if extra_langs:
-                    try:
-                        self._tl_executor.submit(
-                            self._translate_subwin_only, original_text, source_lang, extra_langs
-                        )
-                    except RuntimeError:
-                        pass
-                else:
-                    self._subwin.update_text(original_text, {target_lang: original_text})
-        else:
-            try:
-                self._tl_executor.submit(
-                    self._translate_async, msg_id, original_text, source_lang,
-                    extra_langs or None,
-                )
-            except RuntimeError:
-                log.warning("Translation executor shut down, skipping")
+        self._process_segment_text(original_text, source_lang, asr_ms)
 
     # ── Incremental ASR ──
 
@@ -1409,6 +1485,7 @@ class LiveTranslateApp:
         return text
 
     def _do_interim_asr(self) -> bool:
+        generation = self._task_generation()
         """Run ASR on current VAD buffer, output complete sentences, trim consumed audio.
         Returns True if any sentences were committed."""
         with self._vad_lock:
@@ -1433,98 +1510,105 @@ class LiveTranslateApp:
             log.error(f"Interim ASR error: {e}", exc_info=True)
             return False
 
-        if asr_ms == 0:
+        if asr_ms == 0 or not self._context_valid(generation):
             return False
 
         if result is None:
             return False
 
-        full_text = result["text"].strip()
-        if not full_text or not any(c.isalnum() for c in full_text):
-            return False
+        with self._context_lock:
+            if not self._context_valid(generation):
+                return False
+            full_text = result["text"].strip()
+            if not full_text or not any(c.isalnum() for c in full_text):
+                return False
 
-        # Strip echo from previous commit's overlap
-        full_text = self._strip_committed_overlap(full_text)
-        if not full_text:
-            return False
+            # Strip echo from previous commit's overlap
+            full_text = self._strip_committed_overlap(full_text)
+            if not full_text:
+                return False
 
-        split_start = time.perf_counter()
-        sentences = self._split_sentences(full_text, result["language"])
-        split_ms = (time.perf_counter() - split_start) * 1000
-        if len(sentences) <= 1:
-            return False
-        log.debug(f"Interim split [{result['language']}] ({split_ms:.1f}ms): {len(sentences)} parts -> {sentences}")
+            split_start = time.perf_counter()
+            sentences = self._split_sentences(full_text, result["language"])
+            split_ms = (time.perf_counter() - split_start) * 1000
+            if len(sentences) <= 1:
+                return False
+            log.debug(f"Interim split [{result['language']}] ({split_ms:.1f}ms): {len(sentences)} parts -> {sentences}")
 
-        # All but last are complete; last is still being spoken
-        complete = sentences[:-1]
+            # All but last are complete; last is still being spoken
+            complete = sentences[:-1]
 
-        committed_text = ""
-        for sent in complete:
-            committed_text += sent
+            committed_text = ""
+            for sent in complete:
+                committed_text += sent
 
-        if not committed_text.strip():
-            return False
+            if not committed_text.strip():
+                return False
 
-        # Determine trim point
-        total_samples = len(audio)
-        if use_word_ts and result.get("words"):
-            words = result["words"]
-            committed_lower = committed_text.lower().rstrip()
-            char_pos = 0
-            last_word_end = 0.0
-            for w in words:
-                word_text = w["word"].strip()
-                idx = committed_lower.find(word_text.lower(), char_pos)
-                if idx >= 0:
-                    char_pos = idx + len(word_text)
-                    last_word_end = w["end"]
-                if char_pos >= len(committed_lower):
-                    break
-            trim_samples = int(last_word_end * 16000)
-        else:
-            # Proportional trim with safety margin to reduce echo
-            ratio = len(committed_text) / max(len(full_text), 1)
-            margin = int(0.3 * 16000)  # 0.3s extra trim to avoid re-recognition
-            trim_samples = int(ratio * total_samples) + margin
-            # Don't over-trim: keep at least 0.5s for the remaining sentence
-            max_trim = total_samples - int(0.5 * 16000)
-            trim_samples = min(trim_samples, max(max_trim, 0))
-            # Minimum trim to prevent re-recognition loops
-            min_trim = int(0.3 * 16000)
-            if trim_samples < min_trim and trim_samples > 0:
-                trim_samples = min(min_trim, total_samples // 2)
+            # Determine trim point
+            total_samples = len(audio)
+            if use_word_ts and result.get("words"):
+                words = result["words"]
+                committed_lower = committed_text.lower().rstrip()
+                char_pos = 0
+                last_word_end = 0.0
+                for w in words:
+                    word_text = w["word"].strip()
+                    idx = committed_lower.find(word_text.lower(), char_pos)
+                    if idx >= 0:
+                        char_pos = idx + len(word_text)
+                        last_word_end = w["end"]
+                    if char_pos >= len(committed_lower):
+                        break
+                trim_samples = int(last_word_end * 16000)
+            else:
+                # Proportional trim with safety margin to reduce echo
+                ratio = len(committed_text) / max(len(full_text), 1)
+                margin = int(0.3 * 16000)  # 0.3s extra trim to avoid re-recognition
+                trim_samples = int(ratio * total_samples) + margin
+                # Don't over-trim: keep at least 0.5s for the remaining sentence
+                max_trim = total_samples - int(0.5 * 16000)
+                trim_samples = min(trim_samples, max(max_trim, 0))
+                # Minimum trim to prevent re-recognition loops
+                min_trim = int(0.3 * 16000)
+                if trim_samples < min_trim and trim_samples > 0:
+                    trim_samples = min(min_trim, total_samples // 2)
 
-        # Output committed sentences
-        actually_committed = False
-        for sent in complete:
-            text = sent.strip()
-            if not text:
-                continue
-            if self._is_short_utterance(text):
-                self._interim_pending += text
-                log.debug(f"Interim short utterance buffered: '{text}', pending='{self._interim_pending}'")
-                continue
+            # Output committed sentences
+            actually_committed = False
+            for sent in complete:
+                if not self._context_valid(generation):
+                    return False
+                text = sent.strip()
+                if not text:
+                    continue
+                if self._is_short_utterance(text):
+                    self._interim_pending += text
+                    log.debug(f"Interim short utterance buffered: '{text}', pending='{self._interim_pending}'")
+                    continue
 
-            if self._interim_pending:
-                text = self._interim_pending + text
-                self._interim_pending = ""
+                if self._interim_pending:
+                    text = self._interim_pending + text
+                    self._interim_pending = ""
 
-            self._process_segment_text(text, result["language"], asr_ms)
-            actually_committed = True
+                self._process_segment_text(text, result["language"], asr_ms)
+                actually_committed = True
 
-        if not actually_committed:
-            return False
+            if not actually_committed:
+                return False
 
-        if trim_samples > 0:
-            with self._vad_lock:
-                self._vad.trim_front(trim_samples)
+            if trim_samples > 0:
+                with self._vad_lock:
+                    if not self._context_valid(generation):
+                        return False
+                    self._vad.trim_front(trim_samples)
 
-        # Track committed text tail for echo dedup
-        self._interim_committed_tail = committed_text[-50:] if len(committed_text) > 50 else committed_text
+            # Track committed text tail for echo dedup
+            self._interim_committed_tail = committed_text[-50:] if len(committed_text) > 50 else committed_text
 
-        self._interim_active = True
-        log.info(f"Interim ASR: committed {len(complete)} sentence(s), trimmed {trim_samples / 16000:.2f}s")
-        return True
+            self._interim_active = True
+            log.info(f"Interim ASR: committed {len(complete)} sentence(s), trimmed {trim_samples / 16000:.2f}s")
+            return True
 
     def _process_segment_text(self, text: str, source_lang: str, asr_ms: float = 0):
         """Output a text result (from interim or final) — similar to _process_segment but skips ASR."""
@@ -1537,45 +1621,41 @@ class LiveTranslateApp:
             log.info(f"Language filter: expected '{asr_lang_setting}' but got '{source_lang}', discarding: {original_text[:60]}")
             return
 
-        self._asr_count += 1
-        self._msg_id += 1
-        msg_id = self._msg_id
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        log.info(f"ASR [{source_lang}] ({asr_ms:.0f}ms, interim): {original_text}")
-
-        if self._overlay:
-            self._overlay.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
-        self._transcript.write_original(msg_id, timestamp, original_text)
-
-        self._last_original = original_text
-        self._last_msg_id = msg_id
-
-        target_lang = self._target_language
-        extra_langs = set()
-        if self._subwin and self._subwin.isVisible():
-            subwin_langs = self._subwin.get_target_languages()
-            extra_langs = subwin_langs - {target_lang, source_lang}
-
-        if source_lang == target_lang:
-            log.info(f"Same language ({source_lang}), no translation")
-            self._transcript.finalize_no_translation(msg_id)
-            if self._overlay:
-                self._overlay.update_translation(msg_id, "", 0)
-                self._overlay.update_stats(self._asr_count, self._translate_count, self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
-            if self._subwin and self._subwin.isVisible():
-                if extra_langs:
-                    try:
-                        self._tl_executor.submit(self._translate_subwin_only, original_text, source_lang, extra_langs)
-                    except RuntimeError:
-                        pass
-                else:
-                    self._subwin.update_text(original_text, {target_lang: original_text})
-        else:
+        generation = self._task_generation()
+        with self._context_lock:
+            if not self._context_valid(generation) or self._paused or self._scene_busy:
+                return
+            self._asr_count += 1
+            self._msg_id += 1
+            msg_id = self._msg_id
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            self._post_output(generation, "add_message", msg_id, timestamp, original_text, source_lang, asr_ms)
+            self._transcript.write_original(msg_id, timestamp, original_text)
+            self._transcript_pending.add(msg_id)
+            self._last_original, self._last_msg_id = original_text, msg_id
+            translator, target = self._translator, self._target_language
+            extra = self._subtitle_languages - {target, source_lang} if self._subtitle_enabled else set()
+            if translator is None or source_lang == target:
+                self._transcript.finalize_no_translation(msg_id)
+                self._transcript_pending.discard(msg_id)
+                self._post_output(generation, "update_translation", msg_id, "", 0)
+                self._post_output(generation, "update_stats", self._asr_count, self._translate_count,
+                                  self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
+                self._post_subtitle(generation, original_text,
+                                    {target: original_text} if source_lang == target else {})
+                if translator is not None and extra:
+                    self._tl_executor.submit(self._translate_subwin_only, original_text, source_lang,
+                                             extra, translator, target, generation)
+                return
             try:
-                self._tl_executor.submit(self._translate_async, msg_id, original_text, source_lang, extra_langs or None)
+                self._tl_executor.submit(self._translate_async, msg_id, original_text, source_lang,
+                                         extra, translator, target, generation)
             except RuntimeError:
-                log.warning("Translation executor shut down, skipping")
+                self._transcript.finalize_no_translation(msg_id)
+                self._transcript_pending.discard(msg_id)
+
     def _process_interim_final(self, speech_segment):
+        self._task_context.generation = self._task_generation()
         """Handle VAD flush after interim outputs were already made."""
         seg_len = len(speech_segment) / 16000
         log.info(f"Interim final segment: {seg_len:.1f}s")
@@ -1629,7 +1709,10 @@ class LiveTranslateApp:
             dtype=np.float32,
         )
         while self._running:
+            generation = self._context_generation
             item = self._audio.get_audio(timeout=1.0)
+            if not self._context_valid(generation):
+                continue
             if item is None:
                 if self._vad._is_speaking and not self._paused:
                     n = self._vad._get_effective_silence_limit() + 1
@@ -1637,13 +1720,13 @@ class LiveTranslateApp:
                         with self._vad_lock:
                             seg = self._vad.process_chunk(silence_chunk)
                         if seg is not None and self._asr_ready:
-                            self._enqueue_asr("vad_flush", seg)
+                            self._enqueue_asr("vad_flush", seg, generation)
                             break
                 continue
 
             chunk, mic_rms = item
 
-            if self._paused:
+            if self._paused or self._scene_busy:
                 continue
 
             rms = float(np.sqrt(np.mean(chunk**2)))
@@ -1652,6 +1735,8 @@ class LiveTranslateApp:
                 self._overlay.update_monitor(rms, self._vad.last_confidence, mic_rms)
 
             with self._vad_lock:
+                if self._paused or self._scene_busy or not self._context_valid(generation):
+                    continue
                 speech_segment = self._vad.process_chunk(chunk)
 
             if speech_segment is None:
@@ -1665,18 +1750,21 @@ class LiveTranslateApp:
                     cooldown = now - self._last_interim_check_time
                     if total_dur >= self._interim_interval and elapsed >= self._interim_interval and cooldown >= 1.0:
                         self._last_interim_check_time = now
-                        self._enqueue_asr("interim", None)
+                        self._enqueue_asr("interim", None, generation)
                 continue
 
             if not self._asr_ready:
                 log.debug("ASR not ready, dropping segment")
                 continue
 
-            self._enqueue_asr("vad_flush", speech_segment)
+            self._enqueue_asr("vad_flush", speech_segment, generation)
 
-    def _enqueue_asr(self, seg_type: str, segment):
+    def _enqueue_asr(self, seg_type: str, segment, generation=None):
+        generation = self._context_generation if generation is None else generation
+        if self._paused or self._scene_busy or not getattr(self, "_asr_ready", True) or not self._context_valid(generation):
+            return
         try:
-            self._asr_queue.put_nowait((seg_type, segment))
+            self._asr_queue.put_nowait((generation, seg_type, segment))
         except queue.Full:
             try:
                 dropped = self._asr_queue.get_nowait()
@@ -1684,7 +1772,7 @@ class LiveTranslateApp:
             except queue.Empty:
                 pass
             try:
-                self._asr_queue.put_nowait((seg_type, segment))
+                self._asr_queue.put_nowait((generation, seg_type, segment))
             except queue.Full:
                 log.warning("ASR queue still full after drop, skipping segment")
 
@@ -1705,7 +1793,10 @@ class LiveTranslateApp:
             if item is None:
                 break
 
-            seg_type, segment = item
+            generation, seg_type, segment = item
+            if not self._context_valid(generation) or self._paused or self._scene_busy:
+                continue
+            self._task_context.generation = generation
 
             if seg_type == "vad_flush":
                 if self._interim_active:
@@ -1729,9 +1820,422 @@ class LiveTranslateApp:
                 item = self._asr_queue.get_nowait()
             except queue.Empty:
                 break
-            if item is None or item[0] != "interim":
+            if item is None or item[1] != "interim":
                 self._asr_queue.put(item)
                 break
+
+
+class DesktopRuntime:
+    def __init__(self, pipeline, panel, desktop, overlay, subwin, persist):
+        self.pipeline, self.panel, self.desktop = pipeline, panel, desktop
+        self.overlay, self.subwin, self.persist = overlay, subwin, persist
+        pipeline._desktop_runtime = self
+        from runtime_status import RuntimeStatus
+        self.status = getattr(desktop, "runtime_status", None) or RuntimeStatus()
+        self._reconnect_token = None
+        self._reconnect_url = None
+        self.status.check_finished.connect(self._check_finished)
+        self.status.changed.connect(self._check_display)
+        if hasattr(panel, "test_requested"):
+            panel.test_requested.connect(self.status.test_remote)
+            panel._remote_url_edit.textChanged.connect(self._invalidate_check)
+            panel._asr_engine.currentIndexChanged.connect(self._invalidate_check)
+        if hasattr(desktop, "status_page"):
+            desktop.status_page.test_requested.connect(self.test_asr)
+            desktop.status_page.reconnect_requested.connect(self.reconnect_asr)
+            desktop.quit_requested.connect(self.status.close)
+        self._accepted_settings = deepcopy(panel.get_settings())
+        self._settings_failed = False
+        self.pause_action = None
+        self.overlay_action = None
+        self.subtitle_action = None
+        self._last_saved = None
+        self._final_flush = False
+        self._scene_asr_failure = False
+        self._pending_scene = None
+        self._pending_delete = None
+        self._verified_scene_url = None
+        self.coordinator = SceneCoordinator(
+            desktop.library, panel.get_settings, self._apply_scene,
+            self.pause, self._resume_transaction,
+            lambda: pipeline._running and not pipeline._paused, pipeline.invalidate_context)
+        self.coordinator.busy_changed.connect(self._busy)
+        self.coordinator.result.connect(self._result)
+
+    def _apply_scene(self, settings):
+        result = self.pipeline.apply_scene_settings(settings)
+        if result is not True and getattr(self.pipeline, "_last_apply_failure", None) == "asr":
+            self._scene_asr_failure = True
+        return result
+
+    def _invalidate_check(self, *_):
+        self._reconnect_token = None
+        self._reconnect_url = None
+        self.status.invalidate()
+
+    def _check_display(self, snapshot):
+        if hasattr(self.panel, "_remote_test_result"):
+            from status_page import check_text
+            self.panel._remote_test_result.setText(check_text(snapshot))
+            self.panel._remote_test_button.setEnabled(not snapshot.busy)
+
+    def test_asr(self):
+        settings = self.panel.get_settings()
+        if self.panel._asr_engine.currentIndex() == 3:
+            self.status.test_remote(self.panel._remote_url_edit.text())
+        else:
+            engine = ("whisper", "funasr", "anime-whisper", "remote-whisper")[self.panel._asr_engine.currentIndex()]
+            model = self.panel._funasr_model_combo.currentData() if engine == "funasr" else self.panel._selected_whisper_model() if engine == "whisper" else engine
+            device = self.panel._asr_device.currentText().split(" (")[0]
+            hub = "ms" if self.panel._hub_combo.currentIndex() == 0 else "hf"
+            signature = getattr(self.pipeline, "_asr_signature", None)
+            selected_model = (resolve_custom_whisper_model(model) or model) if engine == "whisper" else model
+            matching = signature is not None and signature[:4] == (engine, selected_model, device, hub)
+            ready = matching and self.pipeline._asr_ready and getattr(getattr(self.pipeline, "_asr", None), "status", "") == "ready"
+            self.status.check_local(is_asr_cached(engine, model, hub), ready)
+
+    def schedule_remote_reconnect(self, url):
+        if self._reconnect_url == url and self.status.snapshot.busy:
+            return
+        self.pipeline._asr_ready = False
+        self.pipeline.invalidate_context()
+        self.status.set_asr("loading")
+        self._reconnect_url = url
+        self._reconnect_token = self.status.test_remote(url)
+        self.status.set_asr("loading")
+        if not self.status.snapshot.busy:
+            self._check_finished(self._reconnect_token, self.status.snapshot)
+
+    def _retire_then(self, token, activate):
+        if token != self.status._generation or self.pipeline._quitting:
+            return
+        lock = getattr(self.pipeline, "_asr_lock", threading.RLock())
+        with lock:
+            old = getattr(self.pipeline, "_asr", None)
+            self.pipeline._asr = None
+            self.pipeline._asr_ready = False
+        self.pipeline.invalidate_context()
+        self.status.set_asr("loading")
+        done = threading.Event()
+        failed = []
+        def retire():
+            try:
+                if old is not None:
+                    old.shutdown()
+            except Exception:
+                failed.append(True)
+            finally:
+                done.set()
+        threading.Thread(target=retire, daemon=True).start()
+        def complete():
+            if token != self.status._generation or self.pipeline._quitting:
+                return
+            if not done.is_set():
+                QTimer.singleShot(25, complete)
+                return
+            if failed:
+                self.status.set_asr("unavailable", "Previous ASR worker shutdown failed")
+                return
+            activate()
+        QTimer.singleShot(0, complete)
+
+    def _commit_checked_scene(self, token, scene_id, url):
+        if token != self.status._generation or self.pipeline._quitting:
+            return
+        self._verified_scene_url = url
+        try:
+            success = self.coordinator.switch(scene_id)
+            pending = self._pending_delete
+            self._pending_delete = None
+            if success and pending is not None and pending[1] == scene_id:
+                self.desktop.library.delete(pending[0])
+                self.save(self.desktop.library.settings)
+        finally:
+            self._verified_scene_url = None
+
+    def _check_finished(self, token, snapshot):
+        if self._pending_scene is not None and token == self._pending_scene[0]:
+            _, scene_id, url = self._pending_scene
+            self._pending_scene = None
+            if self.pipeline._quitting:
+                return
+            if snapshot.check_state != "success":
+                self._pending_delete = None
+                self.status.set_asr("ready" if self.pipeline._asr_ready else "unavailable", "Remote ASR connection failed")
+                self._start_feedback("start_blocked_asr")
+                return
+            self._retire_then(token, lambda: self._commit_checked_scene(token, scene_id, url))
+            return
+        if token != self._reconnect_token or self.pipeline._quitting:
+            return
+        self._reconnect_token = None
+        self._reconnect_url = None
+        if snapshot.check_state != "success":
+            self.status.set_asr("unavailable", "Remote ASR connection failed")
+            self._start_feedback("start_blocked_asr")
+            return
+        if self.coordinator.busy or self.pipeline._scene_busy:
+            QTimer.singleShot(50, lambda: self._retire_then(token, lambda: self._activate_checked_remote(token)))
+        else:
+            self._retire_then(token, lambda: self._activate_checked_remote(token))
+
+    def _activate_checked_remote(self, token):
+        if token != self.status._generation or self.pipeline._quitting:
+            return
+        if self.coordinator.busy or self.pipeline._scene_busy:
+            QTimer.singleShot(50, lambda: self._activate_checked_remote(token))
+            return
+        success = self.pipeline._switch_asr_engine("remote-whisper", force=True, health_verified=True)
+        self.status.set_asr("ready" if success else "unavailable", "" if success else "ASR activation failed")
+
+    def reconnect_asr(self):
+        if self.pipeline._quitting or self.coordinator.busy or self.pipeline._scene_busy:
+            return False
+        settings = self.panel.get_settings()
+        remote = self.panel._asr_engine.currentIndex() == 3 if hasattr(self.panel, "_asr_engine") else settings.get("asr_engine") == "remote-whisper"
+        if remote:
+            self.panel._current_settings["asr_engine"] = "remote-whisper"
+            self.panel._current_settings["remote_asr_url"] = self.panel._remote_url_edit.text().strip()
+            self.schedule_remote_reconnect(self.panel._remote_url_edit.text())
+            return True
+        return self.pipeline._switch_asr_engine(settings.get("asr_engine", "funasr"), force=True)
+
+    def apply_settings(self, settings):
+        if self.pipeline._quitting:
+            return False
+        if self.coordinator.busy or self.pipeline._scene_busy:
+            return False
+        was_running = self.pipeline._running and not self.pipeline._paused
+        success = restored = False
+        error = ""
+        self._busy(True)
+        self.pipeline.pause()
+        self._running(False)
+        try:
+            try:
+                success = self.pipeline.apply_runtime_settings(settings) is True
+                if not success:
+                    error = "Settings activation failed."
+            except Exception as exc:
+                error = f"Settings activation failed: {exc}"
+            asr_failure = not success and getattr(self.pipeline, "_last_apply_failure", None) == "asr"
+            if asr_failure:
+                self._settings_failed = False
+                self._accepted_settings = deepcopy(settings)
+                self.panel._current_settings = deepcopy(settings)
+                self.desktop.library.capture(settings)
+                self.desktop.refresh_settings(self.desktop.library.settings)
+                self.status.set_asr("unavailable", "ASR settings activation failed")
+                return False
+            self._settings_failed = not success
+            if success:
+                self._accepted_settings = deepcopy(settings)
+            else:
+                try:
+                    restored = self.pipeline.apply_scene_settings(self._accepted_settings) is True
+                except Exception as exc:
+                    error += f" Restore failed: {exc}"
+                self.panel._current_settings = deepcopy(self._accepted_settings)
+                self.desktop.refresh_settings(self._accepted_settings)
+                if not restored:
+                    error += " Previous settings could not be restored. The pipeline remains paused."
+        finally:
+            self._busy(False)
+            if was_running and (success or restored) and not self.pipeline._quitting:
+                self.pipeline.resume()
+                self._running(True)
+            else:
+                self._running(False)
+        if error:
+            QMessageBox.warning(self.desktop, t("error_title"), error)
+        return success
+
+    def flush_for_quit(self):
+        self._final_flush = True
+        try:
+            self.panel.flush_pending_settings()
+            self.save(self.panel.get_settings())
+        finally:
+            self._final_flush = False
+
+    def _persist(self, settings):
+        try:
+            success = self.persist(settings) is True
+        except Exception as exc:
+            success = False
+            log.warning("Settings persistence failed: %s", type(exc).__name__)
+        if success:
+            self._last_saved = deepcopy(settings)
+        else:
+            QMessageBox.warning(self.desktop, t("error_title"),
+                                "Settings could not be saved. Check folder permissions and available disk space, then retry.")
+        return success
+
+    def _busy(self, busy):
+        self.pipeline._scene_busy = busy
+        self.desktop.set_busy(busy)
+        self.panel._loading_settings = busy
+        if self.pause_action:
+            self.pause_action.setEnabled(not busy)
+        self.overlay._handle.setEnabled(not busy) if hasattr(self.overlay, "_handle") else None
+
+    def _resume_transaction(self):
+        # 协调器完成提交后才能恢复，不通过会拒绝 busy 的公开入口。
+        self.pipeline._scene_busy = False
+        self.pipeline.resume()
+        self._running(True)
+
+    def _running(self, running):
+        if hasattr(self.desktop, "set_running"):
+            self.desktop.set_running(running)
+        if self.overlay:
+            self.overlay.set_running(running)
+        if self.pause_action:
+            self.pause_action.setText(t("tray_pause" if running else "tray_resume"))
+
+    def _start_feedback(self, key):
+        if hasattr(self.desktop, "show_start_feedback"):
+            self.desktop.show_start_feedback(key)
+
+    def start(self):
+        if self.pipeline._quitting:
+            self._start_feedback("start_quitting")
+            return False
+        if self.coordinator.busy or self.pipeline._scene_busy:
+            self._start_feedback("start_wait_asr")
+            return False
+        if not self.pipeline._asr_ready:
+            loading = self.status.snapshot.asr_state == "loading"
+            if not loading:
+                self.status.set_asr("unavailable", "ASR is not ready")
+            self._start_feedback("start_wait_asr" if loading else "start_blocked_asr")
+            return False
+        self._start_feedback("start_requested")
+        settings = self.panel.get_settings()
+        scene = self.desktop.library._scene(self.desktop.library.settings["active_scene_id"])
+        ref = scene.get("translation_model_id")
+        if ref is not None and ref not in {model.get("id") for model in settings.get("models", [])}:
+            QMessageBox.warning(self.desktop, t("error_title"),
+                                "The scene's translation model is missing. Select a local model or transcription-only mode.")
+            return False
+        if self.pipeline._translator is None and settings.get("active_model") is not None:
+            answer = QMessageBox.question(self.desktop, t("desktop_no_model"),
+                                          t("desktop_transcription_only"),
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                          QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+            self.panel._current_settings["active_model"] = None
+            self.save(self.panel.get_settings())
+        try:
+            self.pipeline.resume()
+        except Exception as exc:
+            self.pipeline._paused = True
+            self._running(False)
+            log.error("Pipeline start failed", exc_info=True)
+            self._start_feedback("start_failed")
+            QMessageBox.warning(self.desktop, t("error_title"), str(exc))
+            return False
+        self._running(True)
+        self._start_feedback("start_succeeded")
+        return True
+
+    def pause(self):
+        self.pipeline.pause()
+        self._running(False)
+        self._start_feedback("start_paused")
+
+    def save(self, settings):
+        if self.coordinator.busy or self.pipeline._scene_busy or self.pipeline._applying_scene or (self.pipeline._quitting and not self._final_flush):
+            return
+        if self._settings_failed:
+            settings = deepcopy(self._accepted_settings)
+            self._settings_failed = False
+        available = {model.get("id") for model in settings.get("models", [])}
+        unresolved = {scene["id"]: scene["translation_model_id"]
+                      for scene in self.desktop.library.settings["scenes"]
+                      if scene.get("translation_model_id") is not None
+                      and scene["translation_model_id"] not in available}
+        self.desktop.library.capture(settings)
+        for scene in self.desktop.library.settings["scenes"]:
+            if scene["id"] in unresolved:
+                scene["translation_model_id"] = unresolved[scene["id"]]
+        merged = deepcopy(self.desktop.library.settings)
+        self.panel._current_settings = deepcopy(merged)
+        if not self._settings_failed:
+            self._accepted_settings = deepcopy(merged)
+        self.desktop.refresh_settings(merged)
+        if merged != self._last_saved:
+            self._persist(merged)
+
+    def _result(self, scene_id, success, error):
+        self._settings_failed = False
+        settings = deepcopy(self.coordinator.library.settings)
+        self.panel._current_settings = deepcopy(settings)
+        self._accepted_settings = deepcopy(settings)
+        self.desktop.refresh_settings(settings)
+        self.set_overlay(settings.get("overlay_enabled", False), save=False)
+        self.set_subtitle(settings.get("subtitle_mode", {}).get("enabled", False), save=False)
+        if success:
+            self._persist(settings)
+        elif error:
+            if self._scene_asr_failure or getattr(self.pipeline, "_last_apply_failure", None) == "asr":
+                self.status.set_asr("unavailable", "ASR scene activation failed")
+            else:
+                QMessageBox.warning(self.desktop, t("error_title"), error)
+
+    def switch(self, scene_id, _delete_intent=None):
+        self._invalidate_check()
+        self._pending_scene = None
+        self._pending_delete = _delete_intent
+        if self.pipeline._quitting or self.coordinator.busy or self.pipeline._scene_busy:
+            return False
+        self.panel.flush_pending_settings()
+        self._scene_asr_failure = False
+        target = self.desktop.library.resolve(scene_id)
+        if target.get("asr_engine") == "remote-whisper":
+            url = target.get("remote_asr_url", "")
+            token = self.status.test_remote(url)
+            self._pending_scene = (token, scene_id, url)
+            if not self.status.snapshot.busy:
+                self._check_finished(token, self.status.snapshot)
+            return False
+        return self.coordinator.switch(scene_id)
+
+    def delete_active(self, scene_id, replacement_id):
+        if self.switch(replacement_id, _delete_intent=(scene_id, replacement_id)):
+            self._pending_delete = None
+            self.desktop.library.delete(scene_id)
+            self.save(self.desktop.library.settings)
+        elif self._pending_scene is None:
+            self._pending_delete = None
+
+    def set_overlay(self, visible, save=True):
+        if (self.coordinator.busy or self.pipeline._scene_busy) and save:
+            return
+        self.overlay.setVisible(bool(visible))
+        self.panel._current_settings["overlay_enabled"] = bool(visible)
+        if self.overlay_action:
+            self.overlay_action.setText(t("tray_hide_overlay" if visible else "tray_show_overlay"))
+        self.desktop.set_output_visibility(visible, self.pipeline._subtitle_enabled)
+        if save:
+            self.save(self.panel.get_settings())
+
+    def set_subtitle(self, visible, save=True):
+        if (self.coordinator.busy or self.pipeline._scene_busy) and save:
+            return
+        self.pipeline._subtitle_enabled = bool(visible)
+        self.pipeline._subtitle_languages = set(self.subwin.get_target_languages())
+        self.subwin.setVisible(bool(visible))
+        self.panel._current_settings.setdefault("subtitle_mode", {})["enabled"] = bool(visible)
+        self.overlay.set_subtitle_checked(bool(visible))
+        if self.subtitle_action:
+            self.subtitle_action.blockSignals(True)
+            self.subtitle_action.setChecked(bool(visible))
+            self.subtitle_action.blockSignals(False)
+        self.desktop.set_output_visibility(self.panel.get_settings().get("overlay_enabled", False), visible)
+        if save:
+            self.save(self.panel.get_settings())
 
 
 def main():
@@ -1751,7 +2255,7 @@ def main():
     )
     _active_idx = (saved or {}).get("active_model", 0)
     _models = (saved or {}).get("models", [])
-    if 0 <= _active_idx < len(_models):
+    if _active_idx is not None and 0 <= _active_idx < len(_models):
         _m = _models[_active_idx]
         _model_info = f"{_m.get('name', '?')} ({_m.get('model', '?')})"
     else:
@@ -1772,6 +2276,8 @@ def main():
         "qt.text.font.db=false;qt.qpa.fonts.warning=false"
     )
     app = QApplication(sys.argv)
+    from combo_wheel import install_combo_wheel_guard
+    install_combo_wheel_guard(app)
     app.setQuitOnLastWindowClosed(False)
     # Pin a guaranteed TrueType UI font to avoid DirectWrite failures on the
     # legacy "MS Sans Serif" bitmap font Windows may resolve as the default
@@ -1801,7 +2307,7 @@ def main():
         dlg = ModelEditDialog(None, {
             "name": "hunyuan-mt-chimera-7b",
             "api_base": "http://127.0.0.1:1234/v1",
-            "api_key": "sk-lm-tHzDfNGm:dgxlip7eebn3HIMxivqN",
+            "api_key": "",
             "model": "hunyuan-mt-chimera-7b",
         })
         dlg.setWindowTitle(t("setup_api_title"))
@@ -1841,7 +2347,11 @@ def main():
     log_handler = log_window.get_handler()
     logging.getLogger().addHandler(log_handler)
 
-    panel = ControlPanel(config, saved_settings=saved)
+    runtime_ref = {}
+    def persist_panel(settings):
+        if "runtime" in runtime_ref:
+            runtime_ref["runtime"].save(settings)
+    panel = ControlPanel(config, saved_settings=saved, embedded=True, save_callback=persist_panel)
 
     overlay = SubtitleOverlay(config["subtitle"])
     if saved:
@@ -1858,7 +2368,6 @@ def main():
                 overlay.move(geo.right() - overlay.width() - 20, geo.bottom() - overlay.height() - 60)
         if ow and oh:
             overlay.resize(ow, oh)
-    overlay.show()
 
     # Subtitle window
     subwin_cfg = (saved or {}).get("subtitle_mode")
@@ -1870,21 +2379,28 @@ def main():
     live_trans.set_subtitle_window(subwin)
     live_trans.set_panel(panel)
 
+    session = SessionState()
+    session.attach(overlay)
+    desktop = DesktopWindow(panel, session, panel.get_settings())
+    runtime = DesktopRuntime(live_trans, panel, desktop, overlay, subwin, _save_settings)
+    runtime_ref["runtime"] = runtime
+    desktop.show()
+    overlay.set_running(False)
+    overlay.clear_signal.connect(live_trans.clear_output)
+
     def _deferred_init():
-        panel._apply_settings()
-        models = panel.get_settings().get("models", [])
-        active_idx = panel.get_settings().get("active_model", 0)
-        overlay.set_models(models, active_idx)
-        target = panel.get_settings().get("target_language", "zh")
-        overlay.set_target_language(target)
-        asr_lang = panel.get_settings().get("asr_language", "auto")
-        overlay.set_source_language(asr_lang)
-        style = panel.get_settings().get("style")
-        if style:
-            overlay.apply_style(style)
-        active_model = panel.get_active_model()
-        if active_model:
-            live_trans._on_model_changed(active_model)
+        if live_trans._quitting:
+            return
+        runtime._busy(True)
+        try:
+            live_trans.apply_scene_settings(desktop.library.settings)
+            settings = panel.get_settings()
+            overlay.set_models(settings.get("models", []), settings.get("active_model"))
+            overlay.set_target_language(settings.get("target_language", "zh"))
+            overlay.set_source_language(settings.get("asr_language", "auto"))
+        finally:
+            runtime._busy(False)
+        runtime.save(panel.get_settings())
 
     QTimer.singleShot(100, _deferred_init)
 
@@ -1896,34 +2412,15 @@ def main():
 
     # --- Pause / Resume toggle ---
     pause_action = QAction(t("tray_pause"))
-    _is_running = [True]  # mutable for closure
-
-    def on_start():
-        try:
-            live_trans.start()
-            overlay.set_running(True)
-            _is_running[0] = True
-            pause_action.setText(t("tray_pause"))
-        except Exception as e:
-            log.error(f"Start error: {e}", exc_info=True)
-
+    runtime.pause_action = pause_action
+    pause_action.setText(t("tray_resume"))
     def on_pause():
-        live_trans.pause()
-        overlay.set_running(False)
-        _is_running[0] = False
-        pause_action.setText(t("tray_resume"))
-
+        if not runtime.coordinator.busy and not live_trans._scene_busy:
+            runtime.pause()
     def on_resume():
-        live_trans.resume()
-        overlay.set_running(True)
-        _is_running[0] = True
-        pause_action.setText(t("tray_pause"))
-
+        runtime.start()
     def on_toggle_pause():
-        if _is_running[0]:
-            on_pause()
-        else:
-            on_resume()
+        (on_pause if live_trans._running and not live_trans._paused else on_resume)()
 
     pause_action.triggered.connect(on_toggle_pause)
     menu.addAction(pause_action)
@@ -1932,24 +2429,9 @@ def main():
     # --- Show/hide overlay ---
     overlay_toggle_action = QAction(t("tray_hide_overlay"))
 
-    _hide_notified = [False]
-
+    runtime.overlay_action = overlay_toggle_action
     def on_toggle_overlay():
-        if overlay.isVisible():
-            overlay.hide()
-            overlay_toggle_action.setText(t("tray_show_overlay"))
-            if not _hide_notified[0]:
-                _hide_notified[0] = True
-                tray.showMessage(
-                    "LiveTranslate",
-                    t("hide_tray_hint"),
-                    QSystemTrayIcon.MessageIcon.Information,
-                    3000,
-                )
-        else:
-            overlay.show()
-            overlay.raise_()
-            overlay_toggle_action.setText(t("tray_hide_overlay"))
+        runtime.set_overlay(not panel.get_settings().get("overlay_enabled", False))
 
     overlay_toggle_action.triggered.connect(on_toggle_overlay)
     menu.addAction(overlay_toggle_action)
@@ -1967,7 +2449,7 @@ def main():
             "overlay_x": pos.x(), "overlay_y": pos.y(),
             "overlay_w": size.width(), "overlay_h": size.height(),
         })
-        _save_settings(settings)
+        runtime.save(settings)
 
     overlay.position_changed.connect(_save_overlay_pos)
 
@@ -1976,38 +2458,24 @@ def main():
     def _save_subwin_state():
         settings = panel.get_settings()
         sm = settings.get("subtitle_mode") or {}
-        sm["enabled"] = subwin.isVisible()
+        sm["enabled"] = live_trans._subtitle_enabled
         pos = subwin.pos()
         sm["window_x"] = pos.x()
         sm["window_y"] = pos.y()
         settings["subtitle_mode"] = sm
         panel._current_settings["subtitle_mode"] = sm
-        _save_settings(settings)
+        runtime.save(settings)
 
-    _subwin_notified = [False]
-
+    runtime.subtitle_action = subwin_toggle_action
     def on_toggle_subwin(checked):
-        if checked:
-            subwin.show()
-            subwin.raise_()
-            if not _subwin_notified[0]:
-                _subwin_notified[0] = True
-                tray.showMessage(
-                    "LiveTranslate",
-                    t("subwin_drag_hint"),
-                    QSystemTrayIcon.MessageIcon.Information,
-                    3000,
-                )
-        else:
-            subwin.hide()
-        overlay.set_subtitle_checked(checked)
-        _save_subwin_state()
+        runtime.set_subtitle(checked)
 
     subwin_toggle_action.toggled.connect(on_toggle_subwin)
     subwin.position_changed.connect(_save_subwin_state)
 
     # Sync when subtitle window is manually closed (e.g. Alt+F4)
     def _on_subwin_closed():
+        runtime.set_subtitle(False)
         subwin_toggle_action.blockSignals(True)
         subwin_toggle_action.setChecked(False)
         subwin_toggle_action.blockSignals(False)
@@ -2028,13 +2496,15 @@ def main():
     subwin_ct_action.setChecked(bool(_subwin_init.get("click_through", False)))
 
     def on_toggle_subwin_ct(checked):
+        if runtime.coordinator.busy or live_trans._scene_busy:
+            return
         subwin.set_click_through(checked)
         settings = panel.get_settings()
         sm = settings.get("subtitle_mode") or {}
         sm["click_through"] = checked
         settings["subtitle_mode"] = sm
         panel._current_settings["subtitle_mode"] = sm
-        _save_settings(settings)
+        runtime.save(settings)
         w = panel._subtitle_widget
         w._click_through_check.blockSignals(True)
         w._click_through_check.setChecked(checked)
@@ -2053,6 +2523,9 @@ def main():
     # Connect panel subtitle settings changes
     def _on_panel_subtitle_changed(s):
         subwin.apply_settings(s)
+        live_trans._subtitle_languages = set(subwin.get_target_languages())
+        if not live_trans._applying_scene:
+            runtime.set_subtitle(s.get("enabled", False), save=False)
         subwin_ct_action.blockSignals(True)
         subwin_ct_action.setChecked(bool(s.get("click_through", False)))
         subwin_ct_action.blockSignals(False)
@@ -2084,11 +2557,17 @@ def main():
             log_window.raise_()
 
     def on_toggle_panel():
-        if panel.isVisible():
-            panel.hide()
-        else:
-            panel.show()
-            panel.raise_()
+        desktop.navigation.setCurrentRow(2)
+        desktop.show()
+        desktop.raise_()
+        desktop.activateWindow()
+    show_desktop_action = QAction(t("desktop_title"))
+    def show_desktop():
+        desktop.show()
+        desktop.raise_()
+        desktop.activateWindow()
+    show_desktop_action.triggered.connect(show_desktop)
+    menu.addAction(show_desktop_action)
 
     log_action.triggered.connect(on_toggle_log)
     panel_action.triggered.connect(on_toggle_panel)
@@ -2144,6 +2623,11 @@ def main():
         settings = panel.get_settings()
         models = settings.get("models", [])
         active = settings.get("active_model", 0)
+        transcription = QAction(t("desktop_transcription_only"), checkable=True)
+        transcription.setChecked(active is None)
+        model_action_group.addAction(transcription)
+        transcription.triggered.connect(lambda: _on_tray_model_switch(-1))
+        model_menu.addAction(transcription)
         for i, m in enumerate(models):
             name = m.get("name", m.get("model", "?"))
             action = QAction(name, checkable=True)
@@ -2154,29 +2638,19 @@ def main():
             model_menu.addAction(action)
 
     def _on_tray_model_switch(index):
+        if runtime.coordinator.busy or live_trans._scene_busy:
+            return
         models = panel.get_settings().get("models", [])
-        if 0 <= index < len(models):
-            from control_panel import _save_settings
-
-            settings = panel.get_settings()
-            settings["active_model"] = index
-            panel._current_settings["active_model"] = index
-            _save_settings(settings)
+        if index == -1 or 0 <= index < len(models):
+            panel._current_settings["active_model"] = None if index == -1 else index
+            runtime.desktop.library._scene(runtime.desktop.library.settings["active_scene_id"])["translation_model_id"] = (
+                None if index == -1 else models[index]["id"])
             panel._refresh_model_list()
-            live_trans._on_model_changed(models[index])
-            overlay.set_models(models, index)
-
+            live_trans._on_model_changed(None if index == -1 else models[index])
+            overlay.set_models(models, None if index == -1 else index)
+            runtime.save(panel.get_settings())
     def on_overlay_model_switch(index):
-        models = panel.get_settings().get("models", [])
-        if 0 <= index < len(models):
-            from control_panel import _save_settings
-
-            settings = panel.get_settings()
-            settings["active_model"] = index
-            panel._current_settings["active_model"] = index
-            _save_settings(settings)
-            panel._refresh_model_list()
-            live_trans._on_model_changed(models[index])
+        _on_tray_model_switch(index)
         _rebuild_model_menu()
 
     model_menu.aboutToShow.connect(_rebuild_model_menu)
@@ -2208,14 +2682,17 @@ def main():
         _lang_actions[current_target].setChecked(True)
 
     def _on_tray_lang_switch(lang_code):
+        if runtime.coordinator.busy or live_trans._scene_busy:
+            return
         overlay.set_target_language(lang_code)
+        if lang_code in _lang_actions:
+            _lang_actions[lang_code].setChecked(True)
         live_trans._on_target_language_changed(lang_code)
-        from control_panel import _save_settings
 
         settings = panel.get_settings()
         settings["target_language"] = lang_code
         panel._current_settings["target_language"] = lang_code
-        _save_settings(settings)
+        runtime.save(settings)
 
     # Overlay → tray lang sync
     def _on_overlay_lang_changed(lang_code):
@@ -2251,13 +2728,17 @@ def main():
         _asr_lang_actions[current_asr_lang].setChecked(True)
 
     def _on_tray_asr_lang(code):
-        from control_panel import _save_settings
-
+        if runtime.coordinator.busy or live_trans._scene_busy:
+            return
+        live_trans.invalidate_context()
         live_trans._set_asr_language(code)
+        overlay.set_source_language(code)
+        if code in _asr_lang_actions:
+            _asr_lang_actions[code].setChecked(True)
         settings = panel.get_settings()
         settings["asr_language"] = code
         panel._current_settings["asr_language"] = code
-        _save_settings(settings)
+        runtime.save(settings)
         # Sync control panel combo
         idx = panel._asr_lang.findData(code)
         if idx >= 0:
@@ -2286,7 +2767,20 @@ def main():
     quit_action = QAction(t("quit"))
 
     def on_quit():
+        if live_trans._quitting:
+            return
+        live_trans._quitting = True
+        if runtime.coordinator.busy or live_trans._scene_busy:
+            QTimer.singleShot(100, finish_quit)
+        else:
+            finish_quit()
+    def finish_quit():
+        if runtime.coordinator.busy or live_trans._scene_busy:
+            QTimer.singleShot(100, finish_quit)
+            return
+        runtime.flush_for_quit()
         live_trans.stop()
+        tray.hide()
         app.quit()
 
     quit_action.triggered.connect(on_quit)
@@ -2294,7 +2788,7 @@ def main():
 
     # --- Connect overlay signals ---
     overlay.settings_requested.connect(on_toggle_panel)
-    overlay.target_language_changed.connect(live_trans._on_target_language_changed)
+    overlay.target_language_changed.connect(_on_tray_lang_switch)
 
     def _on_overlay_source_lang(code):
         """Overlay source language combo → sync to panel + ASR engine + tray."""
@@ -2327,7 +2821,24 @@ def main():
 
     live_trans.set_memory_warning_callback(_on_memory_warning)
 
-    QTimer.singleShot(500, on_start)
+    desktop.start_requested.connect(on_resume)
+    desktop.pause_requested.connect(on_pause)
+    desktop.scene_requested.connect(runtime.switch)
+    desktop.delete_active_scene_requested.connect(runtime.delete_active)
+    desktop.overlay_requested.connect(runtime.set_overlay)
+    desktop.subtitle_requested.connect(runtime.set_subtitle)
+    desktop.clear_requested.connect(overlay.clear)
+    desktop.quit_requested.connect(on_quit)
+    desktop.model_switch_requested.connect(on_overlay_model_switch)
+    desktop.source_language_changed.connect(_on_tray_asr_lang)
+    desktop.target_language_changed.connect(_on_tray_lang_switch)
+    desktop.settings_changed.connect(runtime.save)
+    desktop.log_requested.connect(on_toggle_log)
+    desktop.set_tray_available(QSystemTrayIcon.isSystemTrayAvailable())
+    desktop.tray_hint_requested.connect(lambda hint: tray.showMessage("LiveTranslate", hint))
+    tray.activated.connect(lambda reason: show_desktop() if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
+    runtime.set_overlay(panel.get_settings().get("overlay_enabled", False), save=False)
+    runtime.set_subtitle(subwin_was_enabled, save=False)
 
     signal.signal(signal.SIGINT, lambda *_: on_quit())
     timer = QTimer()
