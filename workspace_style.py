@@ -12,13 +12,13 @@ def workspace_font():
 
 
 def colors(dark):
-    return ({'bg': '#20242b', 'surface': '#282e36', 'rail': '#242a32',
-             'text': '#eef1f6', 'muted': '#adb9ca', 'border': '#414b59',
-             'accent': '#1669c5', 'hover': '#337fcc', 'tint': '#34465e',
+    return ({'bg': '#191c21', 'surface': '#24282f', 'rail': '#1e2228',
+             'text': '#f1f3f7', 'muted': '#aeb8c8', 'border': '#3b424d',
+             'accent': '#1669c5', 'hover': '#337fcc', 'tint': '#2c3e55',
              'selected': '#dcecff', 'disabled': '#8895a7'} if dark else
-            {'bg': '#f4f6f9', 'surface': '#ffffff', 'rail': '#edf1f6',
-             'text': '#202c3b', 'muted': '#52647b', 'border': '#cbd3df',
-             'accent': '#0866bf', 'hover': '#07579f', 'tint': '#dde9f8',
+            {'bg': '#f5f5f4', 'surface': '#ffffff', 'rail': '#efefee',
+             'text': '#20252d', 'muted': '#596575', 'border': '#dedfe3',
+             'accent': '#0866bf', 'hover': '#07579f', 'tint': '#e5effb',
              'selected': '#164d86', 'disabled': '#627084'})
 
 
@@ -74,6 +74,36 @@ def stylesheet(dark):
     QWidget#workspaceRoot WorkspaceCheckBox::indicator:disabled {{ border: 1px solid {c['disabled']}; background: {c['bg']}; }}
     QWidget#workspaceRoot WorkspaceCheckBox::indicator:checked:disabled {{ background: {c['disabled']}; }}
     QWidget#workspaceRoot QFrame#statusSection {{ border-bottom: 1px solid {c['border']}; padding-bottom: 8px; }}
+    QWidget#workspaceRoot QLabel[role="title"] {{ font-size: 28px; font-weight: 600; }}
+    QWidget#workspaceRoot QLabel[role="section"] {{ font-size: 16px; }}
+    QWidget#workspaceRoot QLabel#brandMark {{ border-radius: 10px; }}
+    QWidget#workspaceRoot QListWidget#navigation::item {{ padding: 12px 8px; border-radius: 7px; margin: 2px 0; }}
+    QWidget#workspaceRoot QListWidget#navigation::item:selected {{ border-left: 3px solid {c['accent']}; padding-left: 5px; font-weight: 600; }}
+    QWidget#workspaceRoot QFrame#commandSurface, QWidget#workspaceRoot QFrame#readingSurface {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+    QWidget#workspaceRoot QFrame#commandSurface QLabel, QWidget#workspaceRoot QFrame#commandSurface QCheckBox, QWidget#workspaceRoot QFrame#readingSurface QWidget#emptySurface {{ background: transparent; }}
+    QWidget#workspaceRoot QLabel#readingHeading {{ padding: 16px 20px 12px 20px; border-bottom: 1px solid {c['border']}; }}
+    QWidget#workspaceRoot QLabel#runState {{ color: {c['selected']}; padding: 4px 8px; background: {c['tint']}; border-radius: 5px; }}
+    QWidget#workspaceRoot QPushButton {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; padding: 7px 12px; }}
+    QWidget#workspaceRoot QPushButton:hover {{ background: {c['tint']}; border-color: {c['muted']}; }}
+    QWidget#workspaceRoot QPushButton:pressed {{ background: {c['rail']}; }}
+    QWidget#workspaceRoot QPushButton:disabled {{ color: {c['disabled']}; }}
+    QWidget#workspaceRoot QPushButton[role="primary"] {{ background: {c['accent']}; border-color: {c['accent']}; color: #ffffff; min-height: 22px; }}
+    QWidget#workspaceRoot QPushButton[role="primary"]:hover {{ background: {c['hover']}; }}
+    QWidget#workspaceRoot QPushButton[role="primary"]:disabled {{ background: {c['border']}; color: {c['disabled']}; }}
+    QWidget#workspaceRoot QComboBox, QWidget#workspaceRoot QLineEdit, QWidget#workspaceRoot QAbstractSpinBox {{ border-radius: 6px; min-height: 28px; padding: 3px 8px; }}
+    QWidget#workspaceRoot QComboBox::drop-down {{ border: none; width: 22px; }}
+    QWidget#workspaceRoot QTextBrowser, QWidget#workspaceRoot QTextEdit {{ border-radius: 8px; padding: 16px; }}
+    QWidget#workspaceRoot QFrame#readingSurface QTextBrowser {{ background: transparent; border: none; padding: 8px 20px 12px 20px; }}
+    QWidget#workspaceRoot QGroupBox {{ background: {c['surface']}; border-radius: 8px; padding: 16px; margin-top: 22px; }}
+    QWidget#workspaceRoot QTabWidget::pane {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 8px; top: -1px; }}
+    QWidget#workspaceRoot QTabBar::tab {{ background: transparent; padding: 10px 16px; margin-right: 4px; border: none; border-bottom: 2px solid transparent; }}
+    QWidget#workspaceRoot QTabBar::tab:selected {{ background: transparent; border-bottom: 2px solid {c['accent']}; color: {c['selected']}; }}
+    QWidget#workspaceRoot QTabBar::tab:hover {{ background: {c['tint']}; }}
+    QWidget#workspaceRoot QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px 1px; }}
+    QWidget#workspaceRoot QScrollBar::handle:vertical {{ background: {c['border']}; min-height: 32px; border-radius: 4px; }}
+    QWidget#workspaceRoot QScrollBar::handle:vertical:hover {{ background: {c['muted']}; }}
+    QWidget#workspaceRoot QScrollBar::add-line:vertical, QWidget#workspaceRoot QScrollBar::sub-line:vertical {{ height: 0; }}
+    QWidget#workspaceRoot QScrollBar::add-page:vertical, QWidget#workspaceRoot QScrollBar::sub-page:vertical {{ background: transparent; }}
     '''
 
 
@@ -81,6 +111,6 @@ def transcript_css(dark):
     c = colors(dark)
     return f'''body {{ font-family: "Microsoft YaHei UI"; color: {c['text']}; }}
     p {{ font-family: "Microsoft YaHei UI"; }}
-    p.translation {{ font-size: 18px; font-weight: 600; margin-top: 20px; margin-bottom: 5px; }}
+    p.translation {{ font-size: 20px; font-weight: 600; margin-top: 18px; margin-bottom: 5px; }}
     p.original {{ font-size: 14px; color: {c['muted']}; margin-top: 0; margin-bottom: 6px; }}
     p.metadata {{ font-size: 11px; color: {c['muted']}; margin-top: 0; margin-bottom: 24px; }}'''

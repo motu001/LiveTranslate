@@ -12,7 +12,9 @@ Windows 实时音频翻译工具。捕获系统音频（WASAPI loopback）和可
 
 ## 截图
 
-![LiveTranslate](screenshot/zh.png)
+![Fluent 浅色桌面工作台](screenshot/fluent-light.png)
+
+![Fluent 深色桌面工作台](screenshot/fluent-dark.png)
 
 ## 安装视频
 
@@ -48,7 +50,7 @@ Windows 实时音频翻译工具。捕获系统音频（WASAPI loopback）和可
 
 ### 绿色版（免装 Python，推荐新手）
 
-从 [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) 下载 `LiveTranslate-portable-*.zip`，解压后双击 **`start.bat`** 即可。首次运行会自动下载便携版 Python 3.12 并按显卡安装依赖，无需预装任何 Python。
+从 [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) 下载 `LiveTranslate-portable-*.zip`，解压后双击 **`LiveTranslate.exe`** 即可。首次运行会自动下载便携版 Python 3.12 并按显卡安装依赖，无需预装任何 Python。
 
 ### 从源码安装
 
@@ -63,7 +65,7 @@ cd LiveTranslate
 3. 检测 NVIDIA 显卡，选择 CUDA / CPU 版 PyTorch
 4. 安装全部依赖
 
-安装完成后双击 **`start.bat`** 启动。
+安装完成后双击 **`LiveTranslate.exe`** 启动。
 
 更新时双击 **`update.bat`**——自动拉取最新代码并更新依赖（未安装 Git 会通过 winget 自动安装）。
 
@@ -93,6 +95,35 @@ pip install -r requirements.txt
 1. 弹出设置向导——选择下载源（ModelScope 适合国内，HuggingFace 适合海外）和缓存路径
 2. 自动下载 Silero VAD + SenseVoice 模型（约 1GB）
 3. 下载完成后进入主界面
+
+## 桌面启动入口
+
+安装完成后双击 **LiveTranslate.exe**，正常启动不显示 CMD / PowerShell 黑框。首次安装的便携版会显示图形化进度与安装日志；启动失败会弹出提示。源码安装依然通过 `install.bat` 完成。
+
+- 如果更新前没有 exe，运行一次 `powershell -ExecutionPolicy Bypass -File build_launcher.ps1`；安装与更新脚本也会自动构建它。
+- exe 是无控制台的桌面启动器，不是独立冻结打包的程序；请保留同目录源码、模型及 `.venv`。可以创建桌面快捷方式，但不要只复制 exe。
+- `start.bat` 只保留作兼容入口，可能短暂闪现命令行；推荐直接使用 exe。
+- 日志在 `logs/`：`startup_*.log` 记录早期启动错误，`setup_*.log` 记录便携版安装，`livetrans_*.log` 记录流水线运行。
+- 关闭主窗口可能只是收至托盘。更新代码后，通过软件的“退出”完全结束，再重新打开。
+
+## 本地 ASR 启动与停止
+
+在 **模型与音频 → VAD / ASR** 选择本地引擎、模型和设备，然后使用实时翻译页或运行状态页的独立开关：
+
+1. **启动本地 ASR**：加载当前所选模型，加载中禁用重复操作；这一步不采集音频。
+2. **开始翻译**：在模型就绪后启动音频采集、识别和翻译。确认选中了翻译模型及正确的目标语言。
+3. **停止本地 ASR**：暂停流水线，丢弃未完成上下文并释放 worker / 模型内存，不退出软件。之后需再次启动 ASR 和翻译。
+
+开关跟随实际模型状态，不是“开机自启”设置；原有软件启动时自动加载模型的行为保留。手动停止后，当前运行期间修改其他设置不会自动重新加载；显式启动或本地“重新连接”可恢复。远程 Whisper 模式不显示本地开关。
+
+无 NVIDIA GPU 时，可优先尝试 **FunASR → SenseVoice Small → cpu**，适合中、英、日、韩、粤语；更多语言可选 Whisper Small，CPU 使用 int8。速度因硬件、语音长度和背景声而异；总字幕延迟还包括 VAD 等待和翻译。SenseVoice 缓存必须有 `config.yaml` 与非空 `model.pt`，仅有 `.mdl` 标记的目录不再算完整缓存，会尝试另一下载源已有的完整模型。
+
+## 识别／翻译无输出排查
+
+- **没有音频活动**：确认系统声音正在所选输出设备播放；若只用麦克风，需要启用麦克风输入。
+- **ASR 尚未就绪**：先启动本地 ASR，查看运行状态；模型首次加载可能需要数秒至数十秒。
+- **健康检查成功但没有识别**：远程“测试连接”只访问 `/health`，不验证 `/transcribe` 推理。识别超时需查服务器推理日志、排队及资源负载，详见 [远程 ASR 文档](REMOTE_ASR.md)。
+- **有原文但没有译文**：确认场景的翻译模型引用有效、API 可用，且目标语言不是不期望的语言；查看翻译错误日志。
 
 ## 桌面工作台与场景
 

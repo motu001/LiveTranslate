@@ -339,7 +339,8 @@ class LiveTranslateApp:
             self._set_asr_padding("funasr", settings["sensevoice_pad_seconds"])
         if "whisper_pad_seconds" in settings:
             self._set_asr_padding("whisper", settings["whisper_pad_seconds"])
-        if any(
+        if (not getattr(self, "_local_asr_manually_stopped", False)
+                or settings.get("asr_engine") == "remote-whisper") and any(
             key in settings
             for key in (
                 "asr_engine",
@@ -1843,6 +1844,8 @@ class DesktopRuntime:
         if hasattr(desktop, "status_page"):
             desktop.status_page.test_requested.connect(self.test_asr)
             desktop.status_page.reconnect_requested.connect(self.reconnect_asr)
+            desktop.status_page.local_asr_requested.connect(self.set_local_asr_enabled)
+            desktop.local_asr_requested.connect(self.set_local_asr_enabled)
             desktop.quit_requested.connect(self.status.close)
         self._accepted_settings = deepcopy(panel.get_settings())
         self._settings_failed = False
@@ -1988,6 +1991,31 @@ class DesktopRuntime:
         success = self.pipeline._switch_asr_engine("remote-whisper", force=True, health_verified=True)
         self.status.set_asr("ready" if success else "unavailable", "" if success else "ASR activation failed")
 
+    def set_local_asr_enabled(self, enabled):
+        if (self.pipeline._quitting or self.coordinator.busy or self.pipeline._scene_busy
+                or self.status.snapshot.asr_state == "loading"):
+            return False
+        settings = self.panel.get_settings()
+        if settings.get("asr_engine") == "remote-whisper":
+            return False
+        if enabled:
+            self.pipeline._local_asr_manually_stopped = False
+            self.status.set_asr("loading")
+            try:
+                success = self.pipeline._switch_asr_engine(settings.get("asr_engine", "funasr"), force=True)
+            except Exception:
+                log.exception("Local ASR startup failed")
+                success = False
+            self.status.set_asr("ready" if success and self.pipeline._asr_ready else "unavailable",
+                                "" if success and self.pipeline._asr_ready else "Local ASR startup failed")
+            return bool(success and self.pipeline._asr_ready)
+        self.pipeline._local_asr_manually_stopped = True
+        self.pause()
+        self.status.invalidate()
+        token = self.status._generation
+        self._retire_then(token, lambda: self.status.set_asr("stopped"))
+        return True
+
     def reconnect_asr(self):
         if self.pipeline._quitting or self.coordinator.busy or self.pipeline._scene_busy:
             return False
@@ -1998,7 +2026,7 @@ class DesktopRuntime:
             self.panel._current_settings["remote_asr_url"] = self.panel._remote_url_edit.text().strip()
             self.schedule_remote_reconnect(self.panel._remote_url_edit.text())
             return True
-        return self.pipeline._switch_asr_engine(settings.get("asr_engine", "funasr"), force=True)
+        return self.set_local_asr_enabled(True)
 
     def apply_settings(self, settings):
         if self.pipeline._quitting:

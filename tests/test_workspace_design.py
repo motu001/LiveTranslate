@@ -55,7 +55,8 @@ def test_diagnostics_disclosure_preserves_core_status_and_asr_recovery(window):
 def test_transcript_has_explicit_sans_font_and_bilingual_hierarchy(window):
     window.session.add_message(1, '12:00', 'Original speech', 'en', 20)
     window.session.update_translation(1, '翻译文本', 30)
-    QTest.qWait(100)
+    from test_runtime_status import wait_until
+    wait_until(lambda: 'Original speech' in window.transcript.toPlainText())
     document = window.transcript.document()
     assert document.defaultFont().family() in ('Segoe UI', 'Microsoft YaHei UI')
     cursor = QTextCursor(document)

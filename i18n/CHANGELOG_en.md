@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-04
+- Added Fluent light/dark/system workspace styling, grouped controls, bilingual reading surfaces and consistent configuration/overlay controls.
+- Added console-free `LiveTranslate.exe`, graphical portable setup and startup error logs; install/update scripts compile the launcher.
+- Added independent local ASR Start/Stop controls, separating model loading from capture and releasing model memory on stop; startup auto-loading remains unchanged.
+- Fixed marker-only SenseVoice cache detection with fallback to a complete model from the other hub.
+- Fixed remote `text: null` results being treated as disconnections; inference timeout defaults to 120 seconds with a 5-second connect timeout and dedicated feedback.
+- Added regression tests for UI, windowed startup, local ASR lifecycle, model caches and remote responses.
+
 ## 2026-08-17
 - Incremental ASR sentence segmentation switched from PySBD to yasbd-lib (#37): API-compatible with no behavior change, adds native rules for Korean and 16 more languages (Korean previously fell back to English rules), and is much faster on long text
 - Fixed empty translations showing up as untranslated same-language text with DeepSeek (#38): DeepSeek defaults to thinking mode ON and only accepts thinking.type=disabled to turn it off, while the previously sent enable_thinking=false is a Qwen-style flag it ignores; the model edit dialog now has a "Disable thinking" style selector (auto-detect / DeepSeek·Volcano Ark·GLM / Qwen·DashScope·SiliconFlow / self-hosted vLLM·SGLang / OpenAI·Grok reasoning_effort / do not send), auto-detect no longer sends unknown parameters to official OpenAI-style endpoints that reject them, and a diagnostic warning is logged when reasoning burns the whole token budget and returns an empty completion

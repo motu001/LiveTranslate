@@ -14,7 +14,7 @@ class RemoteASREngine:
     Implements the same interface as ASREngine for drop-in replacement.
     """
 
-    def __init__(self, server_url="http://127.0.0.1:8765", timeout=30.0, health_verified=False):
+    def __init__(self, server_url="http://127.0.0.1:8765", timeout=120.0, health_verified=False):
         self._url = server_url.rstrip("/") + "/transcribe"
         self._health_url = server_url.rstrip("/") + "/health"
         # trust_env=False bypasses the system / HTTP(S)_PROXY: the URL points
@@ -96,12 +96,15 @@ class RemoteASREngine:
             r = self._client.post(self._url, content=payload)
             r.raise_for_status()
             data = r.json()
-            if not isinstance(data, dict) or not isinstance(data.get("text", ""), str):
+            if not isinstance(data, dict) or (
+                data.get("text") is not None and not isinstance(data["text"], str)
+            ):
                 raise ValueError("Invalid ASR transcription response")
-        except Exception:
+        except Exception as exc:
             self._status = "disconnected"
-            self.last_error = "Remote ASR request failed. Test the connection and reconnect."
-            log.warning("Remote ASR request failed; connection unavailable")
+            self.last_error = ("inference_timeout" if isinstance(exc, httpx.ReadTimeout)
+                               else "Remote ASR request failed. Test the connection and reconnect.")
+            log.warning("Remote ASR request failed (%s); connection unavailable", type(exc).__name__)
             return None
 
         self._status = "ready"

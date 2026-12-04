@@ -298,6 +298,8 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+& (Join-Path $ProjectDir "build_launcher.ps1")
+
 Set-Content -LiteralPath $ReadyMarker -Value (Get-Date -Format o) -Encoding ascii
 Write-Ok "Environment is ready"
 
@@ -310,8 +312,8 @@ Write-Host "   Installation complete!" -ForegroundColor Green
 Write-Host "========================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "  To start LiveTranslate:" -ForegroundColor White
-Write-Host "    Double-click start.bat" -ForegroundColor Yellow
-Write-Host "    or run: .venv\Scripts\python.exe main.py" -ForegroundColor Yellow
+Write-Host "    Double-click LiveTranslate.exe" -ForegroundColor Yellow
+Write-Host "    Console-free desktop launcher; logs are available inside the app." -ForegroundColor Yellow
 Write-Host ""
 Write-Host "  First launch will download ASR models (~1GB)." -ForegroundColor White
 Write-Host ""

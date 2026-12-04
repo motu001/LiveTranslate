@@ -397,6 +397,12 @@ def _hf_repo_complete(org: str, name: str, min_bytes: int = 50_000_000) -> bool:
     return False
 
 
+def _sensevoice_snapshot_complete(path: Path) -> bool:
+    """A hub marker alone is not a loadable SenseVoice model."""
+    return (path.is_dir() and (path / "config.yaml").is_file()
+            and (path / "model.pt").is_file() and (path / "model.pt").stat().st_size > 0)
+
+
 def is_asr_cached(engine_type, model_size="medium", hub="ms") -> bool:
     if engine_type == "funasr" or engine_type in FUNASR_LEGACY_ENGINE_ALIASES:
         model_key = (
@@ -408,6 +414,8 @@ def is_asr_cached(engine_type, model_size="medium", hub="ms") -> bool:
         # namespace can differ between ModelScope and HuggingFace (SenseVoice).
         ms_org, ms_name = funasr_model_id(model_key, "ms").split("/")
         hf_org, hf_name = funasr_model_id(model_key, "hf").split("/")
+        if funasr_profile(model_key)["family"] == "sensevoice":
+            return get_local_model_path("funasr", hub, funasr_model=model_key) is not None
         if not (
             _ms_model_path(ms_org, ms_name).exists()
             or _hf_repo_complete(hf_org, hf_name)
@@ -515,6 +523,8 @@ def get_local_model_path(engine_type, hub="ms", funasr_model: str | None = None)
 
     def _try_ms():
         local = _ms_model_path(ms_org, ms_name)
+        if engine_type == "sensevoice" or (engine_type == "funasr" and funasr_profile(model_key)["family"] == "sensevoice"):
+            return str(local) if _sensevoice_snapshot_complete(local) else None
         return str(local) if local.exists() else None
 
     def _try_hf():
@@ -527,6 +537,8 @@ def get_local_model_path(engine_type, hub="ms", funasr_model: str | None = None)
         )
         if snap_dir.exists():
             snaps = sorted(snap_dir.iterdir())
+            if engine_type == "sensevoice" or (engine_type == "funasr" and funasr_profile(model_key)["family"] == "sensevoice"):
+                snaps = [snap for snap in snaps if _sensevoice_snapshot_complete(snap)]
             if snaps:
                 return str(snaps[-1])
         return None

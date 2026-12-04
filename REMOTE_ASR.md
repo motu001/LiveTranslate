@@ -2,8 +2,8 @@
 
 Run speech recognition on a **separate GPU machine** and have LiveTranslate talk
 to it over HTTP. Useful when the PC running LiveTranslate has no NVIDIA GPU
-(CPU-only faster-whisper is too slow for real-time) but another machine on the
-LAN does.
+but has access to a GPU machine on the LAN. Local SenseVoice Small on CPU
+is also an option for supported languages.
 
 ```
 LiveTranslate (this PC) ──HTTP──> asr_server.py (GPU machine) ──> faster-whisper / CUDA
@@ -80,7 +80,7 @@ journalctl -u asr.service -f          # follow logs
 
 ## 2. In LiveTranslate — point at the server
 
-1. Open **Settings → VAD / ASR**.
+1. Open **Models & Audio → VAD / ASR**.
 2. Set **ASR engine** to **Remote Whisper (remote GPU server)**.
 3. Enter the address in **Remote ASR Server URL**, e.g. `http://192.168.1.10:8765`.
 
@@ -96,3 +96,28 @@ Translation still uses whatever model is configured in the Translation tab.
 
 `lang_len` + `lang` is an optional language hint (e.g. `de`); send length `0` (or
 `auto`) to let Whisper auto-detect.
+
+
+## Health checks do not verify inference
+
+**Test connection** calls `/health` only; it sends no audio and does not activate
+the typed configuration. A successful check does not prove `/transcribe` can
+complete. The server serializes transcription, so a blocked inference job can
+queue later requests while health still responds.
+
+The client uses a 5-second connect timeout and a default 120-second transcription
+read timeout. This is a failure limit, not a real-time latency target. On inference
+timeout, inspect server logs and CPU/GPU load before reconnecting. A client timeout
+does not cancel the server-side job. The UI distinguishes inference timeout from
+network connection failure.
+
+`"text": null` is a valid no-speech result and keeps the client ready. Malformed
+responses and failed requests still mark the connection unavailable.
+
+### 中文排查
+
+“测试连接”仅验证 `/health`，不验证识别推理。健康检查成功但识别超时，应检查
+服务端推理日志、请求排队和 CPU/GPU 负载；重复健康检查不能解决推理阻塞。
+客户端默认推理等待 120 秒，连接建立限时 5 秒，超时不取消服务端任务。
+`text: null` 为空识别结果，不再造成断线。可切换本地 **FunASR → SenseVoice Small
+→ cpu**，点击“启动本地 ASR”，就绪后再“开始翻译”。

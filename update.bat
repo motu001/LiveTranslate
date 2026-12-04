@@ -84,6 +84,13 @@ if errorlevel 1 (
     exit /b 1
 )
 
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0build_launcher.ps1"
+if errorlevel 1 (
+    echo [ERROR] Failed to build the desktop launcher.
+    pause
+    exit /b 1
+)
+
 > ".venv\.livetranslate-ready" echo %DATE% %TIME%
 
 rd /s /q "%~dp0.pip-cache" >nul 2>&1
@@ -94,6 +101,6 @@ echo ========================================
 echo   Update complete!
 echo ========================================
 echo.
-echo Double-click start.bat to launch.
+echo Double-click LiveTranslate.exe to launch without a console window.
 echo.
 pause

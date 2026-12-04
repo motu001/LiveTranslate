@@ -2,7 +2,7 @@ from copy import deepcopy
 from html import escape
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QListWidget,
@@ -20,6 +20,7 @@ from workspace_icons import navigation_icon, WorkspaceCheckBox
 
 class DesktopWindow(QMainWindow):
     start_requested = pyqtSignal()
+    local_asr_requested = pyqtSignal(bool)
     pause_requested = pyqtSignal()
     scene_requested = pyqtSignal(str)
     delete_active_scene_requested = pyqtSignal(str, str)
@@ -59,13 +60,13 @@ class DesktopWindow(QMainWindow):
         layout.setSpacing(0)
         self.rail = QWidget()
         self.rail.setObjectName('navigationRail')
-        self.rail.setFixedWidth(184)
+        self.rail.setFixedWidth(204)
         rail_layout = QVBoxLayout(self.rail)
-        rail_layout.setContentsMargins(12, 20, 12, 16)
+        rail_layout.setContentsMargins(12, 24, 12, 20)
         branding = QHBoxLayout()
         mark = QLabel('LT')
         mark.setObjectName('brandMark')
-        mark.setFixedSize(32, 32)
+        mark.setFixedSize(36, 36)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         branding.addWidget(mark)
         self.brand_label = QLabel('LiveTranslate')
@@ -73,9 +74,11 @@ class DesktopWindow(QMainWindow):
         branding.addWidget(self.brand_label)
         branding.addStretch()
         rail_layout.addLayout(branding)
-        rail_layout.addSpacing(20)
+        rail_layout.addSpacing(28)
         self.navigation = QListWidget()
         self.navigation.setObjectName('navigation')
+        self.navigation.setIconSize(QSize(20, 20))
+        self.navigation.setSpacing(2)
         self.navigation.setAccessibleName(t('desktop_navigation'))
         self.navigation.addItems([t("desktop_" + key) for key in
                                   ("live", "scenes", "models_audio", "subtitles_style", "settings", "runtime_status")])
@@ -88,8 +91,8 @@ class DesktopWindow(QMainWindow):
         layout.addWidget(self.rail)
         workspace = QWidget()
         workspace_layout = QVBoxLayout(workspace)
-        workspace_layout.setContentsMargins(24, 20, 24, 16)
-        workspace_layout.setSpacing(12)
+        workspace_layout.setContentsMargins(24, 24, 24, 20)
+        workspace_layout.setSpacing(8)
         self.page_title = QLabel()
         self.page_title.setProperty("role", "title")
         self.page_subtitle = QLabel()
@@ -103,6 +106,7 @@ class DesktopWindow(QMainWindow):
         self.start_feedback.setProperty("role", "muted")
         self.start_feedback.hide()
         workspace_layout.addWidget(self.start_feedback)
+        workspace_layout.addSpacing(12)
         self.pages = QStackedWidget()
         workspace_layout.addWidget(self.pages, 1)
         layout.addWidget(workspace, 1)
@@ -181,13 +185,21 @@ class DesktopWindow(QMainWindow):
         row = QHBoxLayout()
         self.start_button = QPushButton(t("desktop_start"))
         self.start_button.setProperty("role", "primary")
+        self.start_button.setMinimumHeight(36)
+        self.start_button.setMinimumWidth(112)
         self.start_button.clicked.connect(self._toggle_running)
         row.addWidget(self.start_button)
+        self.local_asr_button = QPushButton(t("local_asr_start"))
+        self.local_asr_button.setCheckable(True)
+        self.local_asr_button.setProperty("role", "secondary")
+        self.local_asr_button.clicked.connect(self.local_asr_requested)
+        row.addWidget(self.local_asr_button)
         self.asr_issue_button = QPushButton(t("status_asr_issue"))
         self.asr_issue_button.clicked.connect(self.show_runtime_status)
         row.addWidget(self.asr_issue_button)
         self.run_state = QLabel()
         self.run_state.setProperty("role", "muted")
+        self.run_state.setObjectName("runState")
         row.addWidget(self.run_state)
         row.addStretch()
         layout.addLayout(row)
@@ -236,28 +248,54 @@ class DesktopWindow(QMainWindow):
                 group.addLayout(command_rows[index])
             command.addLayout(group)
         command.addLayout(command_rows[2])
-        layout.addLayout(command)
+        self.command_surface = QFrame()
+        self.command_surface.setObjectName("commandSurface")
+        surface_layout = QVBoxLayout(self.command_surface)
+        surface_layout.setContentsMargins(8, 16, 8, 16)
+        surface_layout.addLayout(command)
+        layout.addWidget(self.command_surface)
         self.model_hint = QLabel(t("desktop_no_model"))
         self.model_hint.setWordWrap(True)
         layout.addWidget(self.model_hint)
+        self.reading_surface = QFrame()
+        self.reading_surface.setObjectName("readingSurface")
+        reading_layout = QVBoxLayout(self.reading_surface)
+        reading_layout.setContentsMargins(0, 0, 0, 0)
+        reading_layout.setSpacing(0)
+        reading_heading = QLabel(t("desktop_transcript"))
+        reading_heading.setObjectName("readingHeading")
+        reading_heading.setProperty("role", "section")
+        reading_layout.addWidget(reading_heading)
+        self.empty_surface = QWidget()
+        self.empty_surface.setObjectName("emptySurface")
+        empty_layout = QVBoxLayout(self.empty_surface)
+        empty_layout.setContentsMargins(28, 28, 28, 28)
+        empty_layout.addStretch()
+        self.empty_mark = QLabel()
+        self.empty_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_mark)
         self.empty_state = QLabel(t("desktop_empty"))
         self.empty_state.setWordWrap(True)
         self.empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.empty_state)
+        self.empty_state.setProperty("role", "muted")
+        empty_layout.addWidget(self.empty_state)
+        empty_layout.addSpacing(8)
         self.configure_button = QPushButton(t("desktop_configure"))
         self.configure_button.setProperty("role", "secondary")
         self.configure_button.setMaximumWidth(260)
         self.configure_button.clicked.connect(lambda: self.navigation.setCurrentRow(2))
-        layout.addWidget(self.configure_button)
+        empty_layout.addWidget(self.configure_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch()
+        reading_layout.addWidget(self.empty_surface, 1)
         self.transcript = QTextBrowser()
         self.transcript.setMinimumHeight(180)
         self.transcript.document().setDefaultFont(workspace_font())
-        self.transcript.setLineWrapMode(QTextBrowser.LineWrapMode.FixedColumnWidth)
-        self.transcript.setLineWrapColumnOrWidth(76)
+        self.transcript.setLineWrapMode(QTextBrowser.LineWrapMode.WidgetWidth)
         self.transcript.setOpenExternalLinks(False)
         self.transcript.setOpenLinks(False)
         self.transcript.setAccessibleName(t("desktop_transcript"))
-        layout.addWidget(self.transcript, 1)
+        reading_layout.addWidget(self.transcript, 1)
+        layout.addWidget(self.reading_surface, 1)
         row = QHBoxLayout()
         self.text_mode = QComboBox()
         for key in ("both", "original", "translation"):
@@ -339,6 +377,11 @@ class DesktopWindow(QMainWindow):
             target.selectAll()
 
     def _asr_issue_changed(self, snapshot):
+        remote = self.settings.get("asr_engine") == "remote-whisper"
+        self.local_asr_button.setVisible(not remote)
+        self.local_asr_button.setChecked(snapshot.asr_state == "ready")
+        self.local_asr_button.setText(t("local_asr_stop" if snapshot.asr_state == "ready" else "local_asr_loading" if snapshot.asr_state == "loading" else "local_asr_start"))
+        self.local_asr_button.setEnabled(not self._busy and not snapshot.busy and snapshot.asr_state != "loading")
         self.asr_issue_button.setVisible(snapshot.asr_state != "ready")
         self._update_run_state()
 
@@ -372,6 +415,7 @@ class DesktopWindow(QMainWindow):
 
     def set_busy(self, busy):
         self._busy = bool(busy)
+        self._asr_issue_changed(self.runtime_status.snapshot)
         for widget in (self.start_button, self.scene_picker, self.source_combo, self.target_combo,
                        self.model_combo, self.overlay_button, self.subtitle_button):
             widget.setEnabled(not busy)
@@ -529,6 +573,7 @@ class DesktopWindow(QMainWindow):
             self._render_timer.start()
 
     def _render(self):
+        self._asr_issue_changed(self.runtime_status.snapshot)
         scrollbar = self.transcript.verticalScrollBar()
         old_scroll = scrollbar.value()
         cursor = self.transcript.textCursor()
@@ -546,7 +591,8 @@ class DesktopWindow(QMainWindow):
                 body += f'<p class=original>{original}</p>'
             paragraphs.append(body + f'<p class=metadata>{escape(message.timestamp)} · {escape(message.source_lang)} · '
                               f'{message.asr_ms:.0f} ms / {message.translate_ms:.0f} ms · {escape(status)}</p>')
-        self.transcript.setHtml("".join(paragraphs))
+        self.transcript.setHtml('<html><head><style>' + transcript_css(self._theme_dark)
+                                + '</style></head><body>' + "".join(paragraphs) + '</body></html>')
         if self.auto_scroll.isChecked():
             scrollbar.setValue(scrollbar.maximum())
         else:
@@ -556,6 +602,8 @@ class DesktopWindow(QMainWindow):
             self.transcript.setTextCursor(cursor)
             scrollbar.setValue(old_scroll)
         empty = not self.session.messages
+        self.empty_surface.setVisible(empty)
+        self.transcript.setVisible(not empty)
         self.empty_state.setVisible(empty)
         self.configure_button.setVisible(empty)
         self.copy_button.setEnabled(not empty)
@@ -629,6 +677,7 @@ class DesktopWindow(QMainWindow):
         self.transcript.document().setDefaultStyleSheet(transcript_css(dark))
         for index in range(self.navigation.count()):
             self.navigation.item(index).setIcon(navigation_icon(index, colors(dark)['muted']))
+        self.empty_mark.setPixmap(navigation_icon(0, colors(dark)['accent']).pixmap(48, 48))
         if hasattr(self, "_render_timer"):
             self._render()
 
@@ -679,7 +728,7 @@ class DesktopWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "rail"):
-            self.rail.setFixedWidth(172 if self.width() < 800 else 184)
+            self.rail.setFixedWidth(172 if self.width() < 800 else 184 if self.width() < 1000 else 204)
             self.navigation.item(2).setText(t('desktop_models_audio_short' if self.width() < 800 else 'desktop_models_audio'))
         if hasattr(self, "command_scene"):
             direction = QBoxLayout.Direction.TopToBottom if self.width() < 1000 else QBoxLayout.Direction.LeftToRight

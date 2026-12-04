@@ -97,3 +97,9 @@ def test_asr_apply_failure_keeps_desired_url_and_no_cascade_popup(window, panel,
     assert not controller.apply_settings(desired)
     assert panel._current_settings["remote_asr_url"] == "http://desired.invalid"
     assert controller.status.snapshot.asr_state == "unavailable"
+
+def test_inference_timeout_is_not_reported_as_network_failure(window):
+    from i18n import t
+    window.runtime_status.set_asr('disconnected', 'inference_timeout')
+    assert t('status_inference_timeout') in window.status_page.rows['asr'].text()
+    assert t('status_connection_error') not in window.status_page.rows['asr'].text()

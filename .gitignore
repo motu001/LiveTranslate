@@ -32,3 +32,6 @@ dist/
 build/
 release/
 *.egg-info/
+
+# Rebuildable Windows desktop launcher
+LiveTranslate.exe

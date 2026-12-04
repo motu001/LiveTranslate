@@ -468,3 +468,10 @@ run_not_started: "Not started"
 run_connecting: "Connecting · translation inactive"
 run_active: "Running"
 run_paused: "Paused"
+
+status_inference_timeout: ASR inference timed out after 120 seconds. A health check does not verify inference; check server load and inference logs.
+
+local_asr_start: Start local ASR
+local_asr_stop: Stop local ASR
+local_asr_loading: Loading local ASR…
+status_stopped: Local ASR stopped; model memory released.

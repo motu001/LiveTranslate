@@ -12,7 +12,9 @@ Works with any system audio — videos, livestreams, voice chat. No player modif
 
 ## Screenshot
 
-![LiveTranslate](screenshot/en.png)
+![Fluent light workspace (Chinese UI example)](screenshot/fluent-light.png)
+
+![Fluent dark workspace (Chinese UI example)](screenshot/fluent-dark.png)
 
 ## Video
 
@@ -48,7 +50,7 @@ See [English Changelog](i18n/CHANGELOG_en.md) | [中文更新日志](i18n/CHANGE
 
 ### Portable build (no Python required, recommended for non-developers)
 
-Download `LiveTranslate-portable-*.zip` from [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases), unzip, and double-click **`start.bat`**. The first run auto-downloads a portable Python 3.12 and installs GPU-aware dependencies — no Python installation needed.
+Download `LiveTranslate-portable-*.zip` from [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases), unzip, and double-click **`LiveTranslate.exe`**. The first run auto-downloads a portable Python 3.12 and installs GPU-aware dependencies — no Python installation needed.
 
 ### From source
 
@@ -63,7 +65,7 @@ Double-click **`install.bat`** — the installer will:
 3. Auto-detect NVIDIA GPU and let you choose CUDA / CPU PyTorch
 4. Install all dependencies
 
-Then double-click **`start.bat`** to launch.
+Then double-click **`LiveTranslate.exe`** to launch.
 
 To update, double-click **`update.bat`** — it will pull the latest code and update dependencies (auto-installs Git via winget if missing).
 
@@ -93,6 +95,31 @@ pip install -r requirements.txt
 1. Setup wizard appears — choose download source (ModelScope / HuggingFace) and cache path
 2. Silero VAD + SenseVoice models download automatically (~1GB)
 3. Main UI appears when ready
+
+## Desktop launcher and local ASR controls
+
+Open **LiveTranslate.exe** after installation for a console-free launch. Portable first-run setup shows a graphical progress/log window; startup failures display a dialog. Source installation still uses `install.bat`.
+
+- Install/update scripts compile the exe. To build a missing launcher manually: `powershell -ExecutionPolicy Bypass -File build_launcher.ps1`.
+- This exe is a GUI launcher, not a standalone frozen app. Keep it alongside the source, models and `.venv`; create a shortcut instead of moving the executable alone.
+- `start.bat` is a compatibility entrypoint and may briefly flash a console. Prefer the exe.
+- Logs are in `logs/`: `startup_*.log` (early startup), `setup_*.log` (portable installation), `livetrans_*.log` (pipeline).
+- Closing the main window may hide it to the tray. Use **Quit** and reopen after updating.
+
+Select a local engine under **Models & Audio → VAD / ASR**. The Live and Runtime Status pages offer **Start local ASR** (load the selected model without capture) and **Stop local ASR** (pause the pipeline, invalidate pending context and release worker/model memory without quitting). Once ASR is ready, click **Start translation** to capture audio and translate it.
+
+The switch reflects actual readiness and disables repeated actions during loading. It is not an auto-start preference: existing loading at app startup is retained. Manual stop survives unrelated settings changes in the current session; explicit start/local reconnect re-enables loading. Remote Whisper hides the local switch.
+
+For CPU-only PCs, try **FunASR → SenseVoice Small → cpu** for Chinese, English, Japanese, Korean and Cantonese; use Whisper Small (CPU int8) for broader language coverage. Speed varies by hardware and speech, and total latency includes VAD and translation. SenseVoice requires `config.yaml` plus nonempty `model.pt`; marker-only caches are skipped in favor of the other hub's complete model.
+
+## Workspace and troubleshooting
+
+The Fluent workspace supports light, dark and system themes. Scenes preserve configuration presets, while the desktop, overlay and OBS subtitle outputs share one pipeline. Visible history retains the latest 50 messages; export is not a full-session transcript.
+
+- **No audio activity:** verify the selected output device is playing speech; enable the microphone for microphone-only input.
+- **ASR not ready:** start local ASR and inspect Runtime Status; first loading can take seconds to tens of seconds.
+- **Remote health succeeds but recognition hangs:** connection tests call `/health`, not `/transcribe`; inspect server inference logs, queue and resource load. See [Remote ASR](REMOTE_ASR.md).
+- **Original text but no translation:** select a valid translation model, verify its API and the intended target language, and inspect the log.
 
 ## Translation API
 

@@ -467,3 +467,10 @@ run_not_started: "未启动"
 run_connecting: "连接中 · 翻译未运行"
 run_active: "运行中"
 run_paused: "已暂停"
+
+status_inference_timeout: ASR 识别请求超时（等待 120 秒）。健康检查成功不代表推理正常，请检查服务器负载或推理日志。
+
+local_asr_start: 启动本地 ASR
+local_asr_stop: 停止本地 ASR
+local_asr_loading: 本地 ASR 加载中…
+status_stopped: 本地 ASR 已停止，模型内存已释放。

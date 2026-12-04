@@ -358,14 +358,16 @@ _BTN_CSS = """
     QPushButton {
         background: rgba(255,255,255,20);
         border: 1px solid rgba(255,255,255,40);
-        border-radius: 3px;
-        color: #aaa;
-        font-size: 11px;
-        padding: 0 6px;
+        border-radius: 5px;
+        color: #e0e6ef;
+        font-size: 12px;
+        padding: 0 8px;
     }
+    QPushButton:focus { border: 1px solid #60a5fa; }
+    QPushButton:pressed { background: rgba(255,255,255,60); }
     QPushButton:hover {
         background: rgba(255,255,255,40);
-        color: #ddd;
+        color: #ffffff;
     }
 """
 
@@ -573,21 +575,21 @@ _COMBO_CSS = """
     QComboBox {
         background: rgba(255,255,255,20);
         border: 1px solid rgba(255,255,255,40);
-        border-radius: 3px;
-        color: #aaa;
-        font-size: 11px;
+        border-radius: 5px;
+        color: #d5deea;
+        font-size: 12px;
         padding: 0 4px;
     }
     QComboBox:hover { background: rgba(255,255,255,40); color: #ddd; }
     QComboBox::drop-down { border: none; width: 14px; }
     QComboBox::down-arrow { image: none; border: none; }
     QComboBox QAbstractItemView {
-        background: #2a2a3a; color: #ccc; selection-background-color: #444;
+        background: #24282f; color: #e0e6ef; selection-background-color: #2c3e55;
     }
 """
 
 _CHECK_CSS = (
-    "QCheckBox { color: #888; background: transparent; spacing: 3px; }"
+    "QCheckBox { color: #b8c2d1; background: transparent; spacing: 3px; }"
     "QCheckBox::indicator { width: 12px; height: 12px; }"
 )
 
@@ -614,9 +616,10 @@ class DragHandle(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setFont(QFont("Segoe UI", 9))
         self._mode = "full"
-        self.setFixedHeight(62)
-        self.setStyleSheet("background: rgba(60, 60, 80, 200); border-radius: 4px;")
+        self.setFixedHeight(74)
+        self.setStyleSheet("background: rgba(36, 40, 47, 220); border-radius: 6px;")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 2, 8, 2)
@@ -635,7 +638,7 @@ class DragHandle(QWidget):
         drag_layout.setSpacing(6)
 
         title = QLabel("\u2630 LiveTranslate")
-        title.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        title.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         title.setStyleSheet("color: #aaa; background: transparent;")
         drag_layout.addWidget(title)
         drag_layout.addStretch()
@@ -643,9 +646,9 @@ class DragHandle(QWidget):
 
         def _btn(text, tip=None):
             b = QPushButton(text)
-            b.setFixedHeight(20)
+            b.setFixedHeight(24)
             b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            b.setFont(QFont("Consolas", 8))
+            b.setFont(QFont("Segoe UI", 9))
             b.setStyleSheet(_BTN_CSS)
             if tip:
                 b.setToolTip(tip)
@@ -701,14 +704,14 @@ class DragHandle(QWidget):
         row2a.setSpacing(6)
 
         self._ct_check = QCheckBox(t("click_through"))
-        self._ct_check.setFont(QFont("Consolas", 8))
+        self._ct_check.setFont(QFont("Segoe UI", 9))
         self._ct_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._ct_check.setStyleSheet(_CHECK_CSS)
         self._ct_check.toggled.connect(self.click_through_toggled.emit)
         row2a.addWidget(self._ct_check)
 
         self._topmost_check = QCheckBox(t("top_most"))
-        self._topmost_check.setFont(QFont("Consolas", 8))
+        self._topmost_check.setFont(QFont("Segoe UI", 9))
         self._topmost_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._topmost_check.setStyleSheet(_CHECK_CSS)
         self._topmost_check.setChecked(True)
@@ -716,7 +719,7 @@ class DragHandle(QWidget):
         row2a.addWidget(self._topmost_check)
 
         self._auto_scroll = QCheckBox(t("auto_scroll"))
-        self._auto_scroll.setFont(QFont("Consolas", 8))
+        self._auto_scroll.setFont(QFont("Segoe UI", 9))
         self._auto_scroll.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._auto_scroll.setStyleSheet(_CHECK_CSS)
         self._auto_scroll.setChecked(True)
@@ -724,7 +727,7 @@ class DragHandle(QWidget):
         row2a.addWidget(self._auto_scroll)
 
         self._taskbar_check = QCheckBox(t("taskbar"))
-        self._taskbar_check.setFont(QFont("Consolas", 8))
+        self._taskbar_check.setFont(QFont("Segoe UI", 9))
         self._taskbar_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._taskbar_check.setStyleSheet(_CHECK_CSS)
         self._taskbar_check.setChecked(False)
@@ -740,8 +743,8 @@ class DragHandle(QWidget):
         row2b.setSpacing(4)
 
         _lbl_css = "color: #888; background: transparent;"
-        _lbl_font = QFont("Consolas", 8)
-        _combo_font = QFont("Consolas", 8)
+        _lbl_font = QFont("Segoe UI", 9)
+        _combo_font = QFont("Segoe UI", 9)
 
         model_lbl = QLabel(t("model_label"))
         model_lbl.setFont(_lbl_font)
@@ -749,7 +752,7 @@ class DragHandle(QWidget):
         row2b.addWidget(model_lbl)
 
         self._model_combo = QComboBox()
-        self._model_combo.setFixedHeight(18)
+        self._model_combo.setFixedHeight(22)
         self._model_combo.setFont(_combo_font)
         self._model_combo.setStyleSheet(_COMBO_CSS)
         self._model_combo.setSizePolicy(
@@ -764,7 +767,7 @@ class DragHandle(QWidget):
         row2b.addWidget(src_lbl)
 
         self._source_lang = QComboBox()
-        self._source_lang.setFixedHeight(18)
+        self._source_lang.setFixedHeight(22)
         self._source_lang.setFont(_combo_font)
         self._source_lang.setStyleSheet(_COMBO_CSS)
         self._source_lang.setSizePolicy(
@@ -786,7 +789,7 @@ class DragHandle(QWidget):
         row2b.addWidget(tgt_lbl)
 
         self._target_lang = QComboBox()
-        self._target_lang.setFixedHeight(18)
+        self._target_lang.setFixedHeight(22)
         self._target_lang.setFont(_combo_font)
         self._target_lang.setStyleSheet(_COMBO_CSS)
         self._target_lang.setSizePolicy(
@@ -815,7 +818,7 @@ class DragHandle(QWidget):
 
     _PAUSED_CSS = _BTN_CSS.replace(
         "rgba(255,255,255,20)", "rgba(220,180,60,50)"
-    ).replace("color: #aaa", "color: #ddb")
+    ).replace("color: #e0e6ef", "color: #ffe6a3")
 
     def set_target_language(self, lang: str):
         idx = self._target_lang.findData(lang)
@@ -867,7 +870,7 @@ class DragHandle(QWidget):
         self._clear_btn.setVisible(not compact)
         self._subtitle_btn.setVisible(not compact)
         self._mode_btn.setText(t("mode_compact") if compact else t("mode_full"))
-        self.setFixedHeight(24 if compact else 62)
+        self.setFixedHeight(28 if compact else 74)
 
     def set_mode(self, mode: str):
         if mode != self._mode:

@@ -56,32 +56,10 @@ Write-Ok ("Bundled " + (& $UvExe --version))
 
 # ── 4. Write portable launcher + bootstrap ──
 Write-Step "Writing launcher..."
-$StartBat = @'
-@echo off
-cd /d "%~dp0"
-if not exist ".venv\Scripts\python.exe" goto setup
-if not exist ".venv\.livetranslate-ready" goto setup
-goto launch
-
-:setup
-    echo First run: setting up environment. This downloads Python and dependencies and may take several minutes...
-    powershell -ExecutionPolicy Bypass -File "%~dp0bootstrap.ps1"
-    if errorlevel 1 (
-        echo.
-        echo [ERROR] Setup failed. See messages above.
-        pause
-        exit /b 1
-    )
-
-:launch
-echo Starting LiveTranslate...
-.venv\Scripts\python.exe main.py
-if errorlevel 1 (
-    echo.
-    echo [ERROR] LiveTranslate exited with an error.
-    pause
-)
-'@
+# Compile the Windows GUI entrypoint from the current launcher sources.
+& (Join-Path $ProjectDir "build_launcher.ps1") -OutputPath (Join-Path $Stage "LiveTranslate.exe")
+Copy-Item -LiteralPath (Join-Path $ProjectDir "launch_gui.pyw") -Destination $Stage -Force
+$StartBat = "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"%~dp0LiveTranslate.exe`""
 Set-Content -Path (Join-Path $Stage "start.bat") -Value $StartBat -Encoding ASCII
 
 $Bootstrap = @'
